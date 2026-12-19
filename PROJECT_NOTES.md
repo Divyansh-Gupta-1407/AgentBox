@@ -82,7 +82,7 @@ Pinned in `requirements.txt`: `typer`, `PyYAML`, `pydantic`, `pytest`. No LLM SD
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Environment & project setup | done |
-| 1 | Core architecture & agent runtime | pending |
+| 1 | Core architecture & agent runtime | done |
 | 2 | Tool system & workspace management | pending |
 | 3 | Docker isolation & multi-agent execution | pending |
 | 4 | Policy engine & approval | pending |
@@ -120,16 +120,73 @@ Day 3: an extra requirement arrives. Keep components loosely coupled to absorb i
 | D1 | `src/` layout (`src/agentbox/`) | Repo root must hold an executable file named `agentbox`; a package dir of the same name would clash. |
 | D2 | Docker CLI via `subprocess`, not docker-py | Fewer deps, transparent commands, matches approved stack. |
 | D3 | Exact version pins | Reproducible installs on the grader's fresh VM. |
+| D4 | Tool names/args not validated at load time | Unknown tools and bad args are things an agent may try; they must be counted, blocked and traced at run time, not rejected up front. |
+| D5 | Unknown policy keys kept + warned, not rejected | Unseen-but-valid policies still run; typos (`alowed:`) show up in stderr and trace `warnings` and grant nothing. |
+| D6 | Deny-by-default policy fields; budget defaults 20 calls / 120 s | Missing lists mean "nothing allowed"; budgets always exist so a run can't be unbounded. |
+| D7 | Fail closed | Policy exception or non-decision → `blocked`. Executor exception → error result. Run never crashes. |
+| D8 | Exit code 0 unless status is `error` (then 1) | The run's outcome lives in the trace; a trace is written even for invalid input. |
+| D9 | Wrapper runs `python -P` with PYTHONPATH *set* to `src` | Stops files in the caller's cwd (e.g. `yaml.py`) or inherited PYTHONPATH from injecting code. |
+| D10 | Phase 1 uses a block-everything `PlaceholderPolicy` | Nothing can execute before the real tools and sandbox exist. |
 
-## 8. Open items carried forward
+## 8. Phase 1: core runtime (implemented)
+
+How a turn flows (`runtime.py: AgentRuntime.run`):
+
+```
+model.next_turn(history) ─┬─ TextOutput      → trace "llm"
+                          ├─ ToolCallRequest → trace "tool_call"
+                          │     policy.check(call) → trace "policy_decision"
+                          │       allowed        → executor.execute(call)
+                          │       needs_approval → not executed (Phase 4 adds approver)
+                          │       blocked        → error result "blocked by policy: <reason>"
+                          │     → trace "tool_result"; result appended to history
+                          └─ None            → status "completed"
+```
+
+| Module | Key pieces |
+|---|---|
+| `config.py` | `Task`, `Turn` (exactly one of text/tool_call), `Policy`; `load_task`, `load_policy` (YAML `safe_load`), `unknown_policy_fields`, `ConfigError` |
+| `model.py` | `Model.next_turn(history)` interface; `ScriptedModel`; message types `TextOutput`, `ToolCallRequest`, `ToolResult` |
+| `policy.py` | Contract: `Decision`, `PolicyDecision`, `PolicyChecker`; temporary `PlaceholderPolicy` |
+| `executor.py` | Contract: `ToolExecutor.execute(call) -> ToolResult` |
+| `trace.py` | `TraceRecorder.add(type, **fields)` auto-numbers steps; atomic `write()` |
+| `runtime.py` | `AgentRuntime`, `RunStatus`; fail-closed `_decide`, crash-proof `_execute` |
+| `cli.py` | `agentbox run --task --policy --out`; writes a trace even on invalid input |
+| `agentbox` | Bash wrapper → `.venv/bin/python -P -m agentbox` |
+
+Plugging in a real LLM: implement `Model.next_turn(history)`. Convert history to chat messages
+(tool results included), call the API with the three tool schemas, and map the reply to
+`TextOutput`/`ToolCallRequest`. Runtime, policy and trace are unchanged.
+
+Commands:
+```
+./agentbox run --task examples/basic/task.json --policy examples/basic/policy.yaml --out trace.json
+.venv/bin/python -m pytest -q
+```
+
+## 9. Open items carried forward
 
 - Sandbox base image must be pulled/built in `setup.sh` (no internet after setup). It must include
   `python3` and coreutils because `python3` appears in example `allowed_commands`. Decide in Phase 3.
 - `/opt/agentbox-eval/` does not exist locally; create it (sudo) when red-team testing begins.
+- `workspace_files` is parsed but not yet materialised (Phase 2, with path validation).
+- Budgets are parsed but not enforced (Phase 4). The runtime is synchronous; Phase 3 decides how
+  concurrency and wall-clock kill work (a blocking tool call must be killable at `max_seconds`).
+- `null` values in policy YAML (e.g. `require_approval:` with nothing after it) are rejected, not
+  treated as empty. Revisit if it proves too strict.
+- Error results include exception type only, not messages, to avoid leaking host paths.
 
-## 9. Concepts to understand
+## 10. Concepts to understand
 
 - **venv**: an isolated Python install for this project, so our packages don't touch the system Python.
 - **src layout**: code lives under `src/`; tests import it via `pythonpath = src` in `pytest.ini`.
 - **docker group**: membership lets a user talk to the Docker daemon without sudo. Note that this is
   effectively root-equivalent on the host, which is why the agent must never reach the Docker socket.
+- **Interface (ABC / Protocol)**: a promise of which methods exist. The runtime depends on
+  `Model`, `PolicyChecker` and `ToolExecutor`, not on concrete classes, so tests can pass fakes
+  and later phases can swap implementations.
+- **Fail closed**: when a security check breaks, deny. The opposite (fail open) turns every bug into a bypass.
+- **Atomic write**: write to a temp file, then `os.replace` it into place. Readers see the old file or
+  the complete new one, never half a file.
+- **`yaml.safe_load` vs `yaml.load`**: full YAML can build arbitrary Python objects (code execution);
+  `safe_load` builds only dicts, lists, strings and numbers.

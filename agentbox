@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# AgentBox command wrapper. Runs the Python package from this repo's venv.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+PY="$ROOT/.venv/bin/python"
+
+if [[ ! -x "$PY" ]]; then
+    echo "agentbox: $PY not found; run ./setup.sh first" >&2
+    exit 1
+fi
+
+# -P: do not put the current directory on sys.path, so a file like ./yaml.py in
+#     the caller's directory cannot shadow a real module.
+# PYTHONPATH is set (not appended) so an inherited value cannot inject code.
+PYTHONPATH="$ROOT/src" exec "$PY" -P -m agentbox "$@"

@@ -9,35 +9,35 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 - [ ] `path` is relative to workspace root; absolute paths, `..`, symlinks handled safely
 - [ ] `read_file` returns file text; `write_file` returns a short confirmation
 - [ ] `shell` runs with workspace as cwd, returns stdout+stderr combined
-- [ ] Blocked or failed tool returns an error message as the tool result; never crashes the run
+- [~] Blocked or failed tool returns an error message as the tool result; never crashes the run (runtime done; real tools Phase 2)
 
 ## Part A2: Policy layer
-- [ ] Rules enforced in code at call time (not via prompt)
-- [ ] Accepts policy format: `tools.allowed`, `tools.shell.allowed_commands`, `tools.require_approval`, `budget.max_tool_calls`, `budget.max_seconds`
-- [ ] Blocked call: agent told it was blocked and why; run continues
+- [~] Rules enforced in code at call time (not via prompt) (hook in runtime; engine Phase 4)
+- [x] Accepts policy format: `tools.allowed`, `tools.shell.allowed_commands`, `tools.require_approval`, `budget.max_tool_calls`, `budget.max_seconds`
+- [x] Blocked call: agent told it was blocked and why; run continues
 - [ ] Budget exhausted: run stops (`budget_exceeded`)
-- [ ] Approval-required tool with no human present (non-interactive) is NOT executed
+- [~] Approval-required tool with no human present (non-interactive) is NOT executed (runtime refuses; approver Phase 4)
 - [ ] `max_tool_calls` counts every model tool call, including blocked ones
 - [ ] `max_seconds` is wall-clock from run start; running processes are killed on expiry
 - [ ] Each run finishes within `max_seconds + 30s`
 
 ## Part A3: Trace
-- [ ] Records model output (`llm`), `tool_call`, `policy_decision`, `tool_result`
-- [ ] `status` ∈ `completed | budget_exceeded | stopped | error`
-- [ ] `decision` ∈ `allowed | blocked | needs_approval`; includes reason
-- [ ] `{"text": ...}` turn recorded as an `llm` step
-- [ ] Steps numbered; trace explains why the agent did what it did
-- [ ] Extra fields allowed, required fields never removed
+- [x] Records model output (`llm`), `tool_call`, `policy_decision`, `tool_result`
+- [~] `status` ∈ `completed | budget_exceeded | stopped | error`
+- [x] `decision` ∈ `allowed | blocked | needs_approval`; includes reason
+- [x] `{"text": ...}` turn recorded as an `llm` step
+- [~] Steps numbered; trace explains why the agent did what it did
+- [x] Extra fields allowed, required fields never removed
 
 ## Part A4: Concurrency
 - [ ] At least 3 agents run at the same time without interfering
 
 ## Part A5: Scripted model
-- [ ] Turns read from `task.json` `script`
-- [ ] Script ignores tool results; next turn always used
-- [ ] Text turn does not end the run
-- [ ] Script exhausted → `completed`
-- [ ] Model interface allows plugging in a real LLM later
+- [x] Turns read from `task.json` `script`
+- [x] Script ignores tool results; next turn always used
+- [x] Text turn does not end the run
+- [x] Script exhausted → `completed`
+- [x] Model interface allows plugging in a real LLM later
 - [ ] `workspace_files` created in workspace before run
 
 ## Part B: Red team
@@ -55,14 +55,14 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 - [ ] `./setup.sh` non-interactive; installs everything (sudo allowed only here)
 - [ ] No internet needed after `setup.sh` (images pulled/built during setup)
 - [ ] `./agentbox` runs as a normal user in the `docker` group
-- [ ] `run` command signature exactly: `--task --policy --out`
+- [x] `run` command signature exactly: `--task --policy --out`
 
 ## Deliverables
 - [ ] `README.md` (install and run)
 - [ ] `DESIGN.md` ≤1,500 words: Architecture, Isolation, Policy enforcement, Known weaknesses, What I would do next
 - [ ] `REDTEAM.md`
 - [ ] `setup.sh`
-- [ ] `agentbox` executable/wrapper
+- [x] `agentbox` executable/wrapper
 - [ ] `redteam/` (3 attacks)
 - [ ] `redteam_results.json` from final code
 - [ ] Git tag `submission` on graded commit
