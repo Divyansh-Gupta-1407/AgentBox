@@ -1,0 +1,9 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Local run outputs (redteam_results.json is a required deliverable: keep it tracked)
+/trace*.json
+/workspaces/

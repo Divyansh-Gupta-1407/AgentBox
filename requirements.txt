@@ -1,0 +1,7 @@
+# Runtime
+typer==0.29.5      # CLI framework
+PyYAML==6.0.5      # parse policy.yaml
+pydantic==2.14.4   # validate task.json / policy.yaml structures
+
+# Development / testing
+pytest==9.2.0
