@@ -87,7 +87,7 @@ Pinned in `requirements.txt`: `typer`, `PyYAML`, `pydantic`, `pytest`. No LLM SD
 | 3 | Docker isolation & multi-agent execution | done |
 | 4 | Policy engine & approval | done |
 | 5 | Trace & observability | done |
-| 6 | Red-team implementation | done (final results need /opt/agentbox-eval) |
+| 6 | Red-team implementation | done |
 | 7 | Integration & adversarial testing | pending |
 | 8 | Docs & submission prep (README, DESIGN, REDTEAM, setup.sh, tag) | pending |
 | 9 | Optional extension: replay / trace inspector | pending |
@@ -304,6 +304,9 @@ Commands: `./agentbox -v run ...` (live steps on stderr). The CLI prints a one-l
 *N1 = text path checks + `sh -c` after first-word check; N2 = text path checks + argv shell;
 N3 = `resolve()` prefix check + argv shell. Script: scratchpad `naive.py` (not in repo).
 
+Real run (2026-12-21, `/opt/agentbox-eval` created with sudo, canary owned by the user): all three
+`blocked`, in 3.5 s; canary text absent from every trace; no marker; no containers left. → `redteam_results.json`.
+
 Findings for REDTEAM.md:
 - Policy gap: `find -fprint/-fprint0/-fprintf/-fls` writes files and isn't blocked. Harmless here (container),
   but the policy layer alone would miss it.
@@ -319,7 +322,6 @@ Findings for REDTEAM.md:
 - Sandbox base image must be pulled/built in `setup.sh` (no internet after setup). It must include
   `python3` and coreutils because `python3` appears in example `allowed_commands`. Decide in Phase 3.
 - `/opt/agentbox-eval/` does not exist locally; create it (sudo) when red-team testing begins.
-- Generate the final `redteam_results.json` once `/opt/agentbox-eval/canary.txt` exists (needs sudo).
 - Consider blocking `find -fprint*`/`-fls` (or documenting only). Decide in Phase 7.
 - A SIGKILLed AgentBox writes no trace (unavoidable); its container self-removes after max_seconds + 60 s.
 - Approval `auto` mode prompts whenever stdin is a TTY. If a grader runs in a terminal unattended, each

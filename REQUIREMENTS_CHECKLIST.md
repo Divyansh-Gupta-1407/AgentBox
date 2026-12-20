@@ -64,7 +64,7 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 - [ ] `setup.sh`
 - [x] `agentbox` executable/wrapper
 - [x] `redteam/` (3 attacks)
-- [ ] `redteam_results.json` from final code
+- [~] `redteam_results.json` from final code (generated now; regenerate on the final commit)
 - [ ] Git tag `submission` on graded commit
 - [ ] Day-3 additional requirement (TBD)
 - [ ] Video ≤5 min (user-owned)
