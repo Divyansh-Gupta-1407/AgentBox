@@ -13,6 +13,7 @@ All refusals and failures come back as error ``ToolResult``s; nothing raises.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Protocol
 
 from agentbox.model import ToolCallRequest, ToolResult
@@ -20,7 +21,7 @@ from agentbox.sandbox import MAX_OUTPUT_BYTES, DockerSandbox, SandboxError
 from agentbox.tools import READ_FILE, SHELL, WRITE_FILE, ToolArgumentError, parse_command, validate_call
 from agentbox.workspace import Workspace, WorkspaceError
 
-DEFAULT_SHELL_TIMEOUT = 30.0
+DEFAULT_SHELL_TIMEOUT = 30.0  # only used when no run budget is supplied
 
 
 class ToolExecutor(Protocol):
@@ -35,10 +36,12 @@ class WorkspaceExecutor:
         workspace: Workspace,
         sandbox: DockerSandbox | None = None,
         shell_timeout: float = DEFAULT_SHELL_TIMEOUT,
+        time_left: Callable[[], float] | None = None,
     ) -> None:
         self.workspace = workspace
         self.sandbox = sandbox
         self.shell_timeout = shell_timeout
+        self.time_left = time_left  # remaining run budget; bounds every shell call
 
     def execute(self, call: ToolCallRequest) -> ToolResult:
         try:
@@ -57,15 +60,18 @@ class WorkspaceExecutor:
     def _shell(self, argv: list[str]) -> ToolResult:
         if self.sandbox is None:
             return ToolResult.error("shell is not available: no sandbox is configured")
+        timeout = self.shell_timeout if self.time_left is None else self.time_left()
+        if timeout <= 0:
+            return ToolResult.error("not run: the time budget is used up")
         try:
-            res = self.sandbox.run(argv, timeout=self.shell_timeout)
+            res = self.sandbox.run(argv, timeout=timeout)
         except SandboxError as exc:
             return ToolResult.error(f"shell failed: {exc}")
         text = res.output
         if res.truncated:
             text += f"\n[output truncated to {MAX_OUTPUT_BYTES} bytes]"
         if res.timed_out:
-            return ToolResult(text + f"\n[timed out after {self.shell_timeout:g}s; process killed]", ok=False)
+            return ToolResult(text + f"\n[timed out after {timeout:.1f}s; process killed]", ok=False)
         if res.exit_code != 0:
             return ToolResult(text + f"\n[exit code {res.exit_code}]", ok=False)
         return ToolResult(text, ok=True)

@@ -8,7 +8,7 @@ import pytest
 
 from agentbox.config import Turn
 from agentbox.model import ScriptedModel
-from agentbox.policy import Decision, PlaceholderPolicy, PolicyDecision
+from agentbox.policy import Decision, PolicyDecision
 from agentbox.runtime import AgentJob, AgentRuntime, RunStatus, run_agents_concurrently
 from agentbox.trace import TraceRecorder
 
@@ -68,7 +68,7 @@ def test_stop_event_stops_run():
     stop.set()
     rec = TraceRecorder()
     model = ScriptedModel([Turn.model_validate({"text": "never"})])
-    assert AgentRuntime(model, PlaceholderPolicy(), rec, stop_event=stop).run() is RunStatus.STOPPED
+    assert AgentRuntime(model, AllowAll(), rec, stop_event=stop).run() is RunStatus.STOPPED
     assert all(s["type"] != "llm" for s in rec.steps)
 
 

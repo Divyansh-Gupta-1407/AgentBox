@@ -18,6 +18,7 @@ from typing import Annotated
 
 import typer
 
+from agentbox.approval import make_approver
 from agentbox.runtime import AgentJob, AgentOutcome, RunStatus, run_agent, run_agents_concurrently
 
 app = typer.Typer(
@@ -48,6 +49,21 @@ def _report(outcome: AgentOutcome, prefix: str = "") -> bool:
 
 
 KeepOpt = Annotated[bool, typer.Option("--keep-workspace", help="Keep the agent's workspace after the run")]
+ApprovalOpt = Annotated[
+    str,
+    typer.Option(
+        "--approval",
+        help="auto: ask on the terminal if there is one, else deny. prompt: read answers from stdin. deny: never approve.",
+    ),
+]
+
+
+def _approver(mode: str):  # type: ignore[no-untyped-def]
+    try:
+        return make_approver(mode)
+    except ValueError as exc:
+        typer.echo(f"agentbox: {exc}", err=True)
+        raise typer.Exit(2)
 
 
 @app.command()
@@ -56,9 +72,11 @@ def run(
     policy: Annotated[Path, typer.Option("--policy", help="Path to policy.yaml")],
     out: Annotated[Path, typer.Option("--out", help="Where to write trace.json")],
     keep_workspace: KeepOpt = False,
+    approval: ApprovalOpt = "auto",
 ) -> None:
     """Run one agent on a task under a policy and write its trace."""
-    if _report(run_agent(AgentJob(task, policy, out, keep_workspace))):
+    approver = _approver(approval)
+    if _report(run_agent(AgentJob(task, policy, out, keep_workspace), approver=approver)):
         raise typer.Exit(1)
 
 
@@ -68,8 +86,10 @@ def run_many(
     policy: Annotated[Path, typer.Option("--policy", help="Policy applied to every agent")],
     out_dir: Annotated[Path, typer.Option("--out-dir", help="Directory for <task>.trace.json files")],
     keep_workspace: KeepOpt = False,
+    approval: ApprovalOpt = "auto",
 ) -> None:
     """Run several agents at the same time, isolated from each other."""
+    approver = _approver(approval)
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -83,7 +103,7 @@ def run_many(
         jobs.append(AgentJob(task, policy, out_dir / f"{name}.trace.json", keep_workspace))
 
     try:
-        outcomes = run_agents_concurrently(jobs)
+        outcomes = run_agents_concurrently(jobs, approver=approver)
     except KeyboardInterrupt:
         typer.echo("agentbox: interrupted; all agents stopped", err=True)
         raise typer.Exit(130)

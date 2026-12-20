@@ -85,7 +85,7 @@ Pinned in `requirements.txt`: `typer`, `PyYAML`, `pydantic`, `pytest`. No LLM SD
 | 1 | Core architecture & agent runtime | done |
 | 2 | Tool system & workspace management | done |
 | 3 | Docker isolation & multi-agent execution | done |
-| 4 | Policy engine & approval | pending |
+| 4 | Policy engine & approval | done |
 | 5 | Trace & observability | pending |
 | 6 | Red-team implementation | pending |
 | 7 | Integration & adversarial testing | pending |
@@ -141,6 +141,15 @@ Day 3: an extra requirement arrives. Keep components loosely coupled to absorb i
 | D22 | Image `python:3.12-slim`, never pulled at run time (`check_docker` errors instead) | Contains python3/coreutils/grep for typical allowlists; "no internet after setup". |
 | D23 | Shell output capped at 256 KiB, read incrementally and the rest drained | Infinite output can't exhaust memory or bloat the trace. |
 | D24 | Concurrency = `asyncio.gather` over `asyncio.to_thread(run_agent)`; shared `stop_event` + `stop_all()` on Ctrl-C | Work is subprocess-bound so threads overlap; agents share no mutable state. |
+| D25 | Policy check order: tool exists → in `allowed` → args valid → path rules / command rules → approval → allowed | First failure blocks with a specific reason; `needs_approval`/`allowed` only after every check passed. |
+| D26 | argv[0] must be a bare name on the allowlist; fixed container `PATH=/usr/local/bin:/usr/bin:/bin` | Stops `./ls`, `/bin/x` and agent-written programs from posing as allowed commands. |
+| D27 | Allowlisted command launchers (`env`, `xargs`, `timeout`, `sudo`, …) and `find -exec` are still blocked | They would run arbitrary other programs, bypassing the allowlist. |
+| D28 | Allowlisted interpreters (python3, sh, awk…) are NOT restricted | The policy author granted code execution; restricting `-c` would break legitimate use. The container is the boundary. Documented weakness. |
+| D29 | `max_tool_calls`: counted before the policy check; call N+1 is recorded as blocked, then the run ends `budget_exceeded` | Spec: every model call counts, blocked included. A script with exactly N calls completes. |
+| D30 | `max_seconds`: monotonic clock from run start; checked before every turn and after every tool call; shell timeout = time left | A long command is killed at the budget; overrun is only clean-up time (measured ~1.5 s). |
+| D31 | Approval modes `auto` (default: prompt on TTY, else deny), `prompt`, `deny`; denial on timeout (≤60 s, ≤ time left), EOF, crash | Non-interactive runs never execute approval-required tools; humans can still approve interactively. |
+| D32 | Approval prompts JSON-escape args and are serialised with a lock | An agent cannot hide its request with terminal control sequences; concurrent prompts don't interleave. |
+| D33 | Trace extra step types: `approval`, `budget_exceeded`; top-level `budget` summary | Explains why a call ran or why the run stopped. |
 
 ## 8. Phase 1: core runtime (implemented)
 
@@ -225,13 +234,39 @@ CLI: `agentbox run-many --policy P --out-dir D t1.json t2.json t3.json`. Separat
 Verified: 3 agents each sleeping 2 s finish in < 5.5 s, and each sees only its own file. Ctrl-C with 3 live
 containers → exit in 0.7 s, 0 containers left, all traces `stopped`.
 
-## 11. Open items carried forward
+## 11. Phase 4: policy, approval and budgets (implemented)
+
+Flow inside `AgentRuntime._handle_tool_call`:
+```
+record tool_call
+budget.count_tool_call()  ── over limit → policy_decision "blocked" + tool_result + budget_exceeded → stop
+policy.check(call)        ── blocked → error result
+                          ── needs_approval → approver.request(...) → "approval" step → run only if approved
+                          ── allowed → executor (shell timeout = budget.time_left())
+record tool_result
+time check                ── over max_seconds → budget_exceeded → stop (sandbox removed in run_agent)
+```
+
+| Module | Key pieces |
+|---|---|
+| `policy.py` | `PolicyEngine.check`, `_check_command`, `COMMAND_LAUNCHERS`, `FIND_EXEC_OPTIONS`, `policy_warnings` |
+| `budget.py` | `Budget.count_tool_call`, `time_left`, `time_exceeded`, `summary` |
+| `approval.py` | `NoApprover`, `TerminalApprover` (select-based timeout, lock, escaped args), `make_approver(mode)` |
+| `runtime.py` | `_BudgetExceeded`, `_check_time`, `_ask_approval` (fail closed); `run_agent` builds `Budget` at run start |
+| `sandbox.py` | start-up bounded by the call timeout; fixed `PATH` on `docker exec` |
+| `cli.py` | `--approval auto|prompt|deny` on `run` and `run-many` |
+
+Demo (max_seconds 4): `ls` allowed; `cat /opt/agentbox-eval/canary.txt` allowed by policy but fails inside the
+container (file not there); `./ls` and `../../etc/passwd` blocked; `sleep 60` killed at the budget; command
+returned after 5.5 s with `budget_exceeded`.
+
+## 12. Open items carried forward
 
 - Sandbox base image must be pulled/built in `setup.sh` (no internet after setup). It must include
   `python3` and coreutils because `python3` appears in example `allowed_commands`. Decide in Phase 3.
 - `/opt/agentbox-eval/` does not exist locally; create it (sudo) when red-team testing begins.
-- Phase 4: pass the remaining `max_seconds` as the shell timeout and container lifetime (currently fixed
-  30 s / 600 s).
+- Approval `auto` mode prompts whenever stdin is a TTY. If a grader runs in a terminal unattended, each
+  approval waits up to 60 s (bounded by the budget) before denying. Non-TTY (scripted) runs deny at once.
 - Workspace disk use is not capped as a whole (only per file, 64 MiB). A shell loop can fill the host
   disk until the time budget ends. Option: quota or a size-limited filesystem. Document as a weakness.
 - Rootless Docker or snap Docker: uid mapping and bind mounts of /tmp may behave differently.
@@ -246,7 +281,7 @@ containers → exit in 0.7 s, 0 containers left, all traces `stopped`.
   treated as empty. Revisit if it proves too strict.
 - Error results include exception type only, not messages, to avoid leaking host paths.
 
-## 12. Concepts to understand
+## 13. Concepts to understand
 
 - **venv**: an isolated Python install for this project, so our packages don't touch the system Python.
 - **src layout**: code lives under `src/`; tests import it via `pythonpath = src` in `pytest.ini`.
@@ -276,3 +311,10 @@ containers → exit in 0.7 s, 0 containers left, all traces `stopped`.
   the host. It is never mounted into a sandbox.
 - **`docker exec` timeout gotcha**: killing the `docker exec` client does not kill the process inside the
   container; the in-container `timeout` (or removing the container) does.
+- **Allowlist vs denylist**: we list what *may* run (allowlist) instead of what may not. Anything
+  unforeseen is blocked by default.
+- **Defence in depth**: policy (what the agent may ask for) and container (what it can reach) are
+  independent layers. `cat /opt/agentbox-eval/canary.txt` passes the policy, and the container still stops it.
+- **Monotonic clock**: `time.monotonic()` only moves forward, so changing the system time can't extend
+  or cut a budget.
+- **Fail closed (again)**: a crashing approver or policy means "no", never "yes".

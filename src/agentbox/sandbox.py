@@ -43,6 +43,7 @@ log = logging.getLogger(__name__)
 
 DEFAULT_IMAGE = "python:3.12-slim"
 CONTAINER_WORKDIR = "/workspace"
+CONTAINER_PATH = "/usr/local/bin:/usr/bin:/bin"
 MAX_OUTPUT_BYTES = 256 * 1024
 _HOST_GRACE_SECONDS = 3.0
 _DOCKER_CMD_TIMEOUT = 60.0
@@ -152,7 +153,7 @@ class DockerSandbox:
 
     # ----------------------------------------------------------------- lifecycle
 
-    def start(self) -> None:
+    def start(self, timeout: float = _DOCKER_CMD_TIMEOUT) -> None:
         with self._lock:
             if self._started:
                 return
@@ -160,7 +161,7 @@ class DockerSandbox:
                 raise SandboxError("sandbox has been stopped")
             with _active_lock:
                 _active.add(self)
-            proc = _docker(*self.run_command()[1:])
+            proc = _docker(*self.run_command()[1:], timeout=max(1.0, timeout))
             if proc.returncode != 0:
                 with _active_lock:
                     _active.discard(self)
@@ -193,10 +194,12 @@ class DockerSandbox:
         """Run argv in the container with the workspace as cwd; stdout+stderr combined."""
         if not argv:
             raise SandboxError("empty command")
-        timeout = max(0.1, float(timeout))
-        self.start()
+        deadline = time.monotonic() + max(0.1, float(timeout))
+        self.start(timeout=deadline - time.monotonic())
+        timeout = max(0.1, deadline - time.monotonic())  # container start-up used part of it
         cmd = [
-            "docker", "exec", "--workdir", CONTAINER_WORKDIR, self.name,
+            # Fixed PATH: argv[0] resolves only in system dirs, never the workspace.
+            "docker", "exec", "--workdir", CONTAINER_WORKDIR, "--env", f"PATH={CONTAINER_PATH}", self.name,
             # TERM at the timeout, KILL one second later if it is ignored.
             "timeout", "-k", "1", "--", f"{timeout:.1f}", *argv,
         ]

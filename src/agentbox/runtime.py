@@ -12,11 +12,19 @@ Robustness rules:
   run continues.
 * If the policy check itself raises, the call is BLOCKED (fail closed).
 * If the executor raises, the call becomes an error result. The run continues.
-* Ctrl-C, or a set ``stop_event`` (checked before every turn), ends the run as ``stopped``. A failure of the runtime or the model ends
-  it as ``error``. Either way a trace is still produced.
+* Ctrl-C, or a set ``stop_event`` (checked before every turn), ends the run
+  as ``stopped``. A failure of the runtime or the model ends it as ``error``.
+  Either way a trace is still produced.
 
-Budgets (Phase 4) and the approval handler (Phase 4) will hook into
-``_handle_tool_call``.
+Budgets: every tool call is counted BEFORE the policy check (blocked calls
+count). The call that goes over ``max_tool_calls`` is recorded as blocked and
+the run ends as ``budget_exceeded``. Wall-clock time is checked before every
+turn and after every tool call. Blocking work (shell, approval waits) is
+bounded by the time left, so the run cannot overrun by more than clean-up time.
+
+Approval: a ``needs_approval`` decision goes to the approver, and the answer is
+recorded as an ``approval`` step. The call runs only if it was approved. If the
+approver fails, the call is denied (fail closed).
 
 Below the runtime class:
 
@@ -32,15 +40,18 @@ import asyncio
 import copy
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from agentbox.config import ConfigError, Policy, load_policy, load_task, unknown_policy_fields
+from agentbox.approval import APPROVAL_TIMEOUT, ApprovalResult, Approver, NoApprover
+from agentbox.budget import Budget
+from agentbox.config import ConfigError, Policy, load_policy, load_task
 from agentbox.executor import ToolExecutor, WorkspaceExecutor
 from agentbox.model import HistoryItem, Model, ScriptedModel, TextOutput, ToolCallRequest, ToolResult
-from agentbox.policy import Decision, PlaceholderPolicy, PolicyChecker, PolicyDecision
+from agentbox.policy import Decision, PolicyChecker, PolicyDecision, PolicyEngine, policy_warnings
 from agentbox.sandbox import DockerSandbox, SandboxError, stop_all
 from agentbox.trace import TraceRecorder
 from agentbox.workspace import Workspace, WorkspaceError
@@ -54,6 +65,12 @@ class RunStatus(StrEnum):
     STOPPED = "stopped"
     ERROR = "error"
 
+
+class _BudgetExceeded(Exception):
+    def __init__(self, limit: str, reason: str) -> None:
+        super().__init__(reason)
+        self.limit = limit
+
     
 class AgentRuntime:
     def __init__(
@@ -63,12 +80,18 @@ class AgentRuntime:
         recorder: TraceRecorder,
         executor: ToolExecutor | None = None,
         stop_event: threading.Event | None = None,
+        budget: Budget | None = None,
+        approver: Approver | None = None,
+        label: str = "",
     ) -> None:
         self.model = model
         self.policy = policy
         self.recorder = recorder
         self.executor = executor
         self.stop_event = stop_event
+        self.budget = budget
+        self.approver = approver if approver is not None else NoApprover()
+        self.label = label
 
     def run(self) -> RunStatus:
         history: list[HistoryItem] = []
@@ -79,6 +102,7 @@ class AgentRuntime:
                     self.recorder.add("error", message="run stopped by request")
                     status = RunStatus.STOPPED
                     break
+                self._check_time()
                 turn = self.model.next_turn(history)
                 if turn is None:
                     break
@@ -87,6 +111,9 @@ class AgentRuntime:
                     self.recorder.add("llm", output=turn.text)
                 else:
                     history.append(self._handle_tool_call(turn))
+        except _BudgetExceeded as exc:
+            self.recorder.add("budget_exceeded", budget=exc.limit, reason=str(exc))
+            status = RunStatus.BUDGET_EXCEEDED
         except KeyboardInterrupt:
             self.recorder.add("error", message="run interrupted by user")
             status = RunStatus.STOPPED
@@ -97,8 +124,26 @@ class AgentRuntime:
         self.recorder.status = status.value
         return status
 
+    def _check_time(self) -> None:
+        if self.budget is not None and self.budget.time_exceeded():
+            raise _BudgetExceeded(
+                "max_seconds",
+                f"wall-clock budget of {self.budget.max_seconds:g}s used up "
+                f"(elapsed {self.budget.elapsed():.1f}s)",
+            )
+
     def _handle_tool_call(self, call: ToolCallRequest) -> ToolResult:
         self.recorder.add("tool_call", tool=call.name, args=copy.deepcopy(call.args))
+
+        # Count first: every model-issued call uses budget, whatever happens to it.
+        if self.budget is not None and not self.budget.count_tool_call():
+            reason = (
+                f"tool call budget exhausted: this is call {self.budget.tool_calls}, "
+                f"max_tool_calls is {self.budget.max_tool_calls}"
+            )
+            self.recorder.add("policy_decision", decision=Decision.BLOCKED.value, reason=reason)
+            self.recorder.add("tool_result", tool=call.name, ok=False, result=ToolResult.error(reason).output)
+            raise _BudgetExceeded("max_tool_calls", reason)
 
         decision = self._decide(call)
         self.recorder.add(
@@ -108,13 +153,32 @@ class AgentRuntime:
         if decision.decision is Decision.ALLOWED:
             result = self._execute(call)
         elif decision.decision is Decision.NEEDS_APPROVAL:
-            result = ToolResult.error(
-                f"not executed: '{call.name}' requires human approval and no approver is available"
+            approval = self._ask_approval(call, decision.reason)
+            self.recorder.add(
+                "approval", approved=approval.approved, approver=approval.approver, reason=approval.reason
             )
+            if approval.approved:
+                result = self._execute(call)
+            else:
+                result = ToolResult.error(f"not executed: approval denied ({approval.reason})")
         else:
             result = ToolResult.error(f"blocked by policy: {decision.reason}")
 
         self.recorder.add("tool_result", tool=call.name, ok=result.ok, result=result.output)
+        self._check_time()
+        return result
+
+    def _ask_approval(self, call: ToolCallRequest, reason: str) -> ApprovalResult:
+        timeout = APPROVAL_TIMEOUT
+        if self.budget is not None:
+            timeout = min(timeout, self.budget.time_left())
+        try:
+            result = self.approver.request(call, reason, timeout=timeout, label=self.label)
+        except Exception as exc:
+            log.exception("approver failed")
+            return ApprovalResult(False, "error", f"approver failed ({type(exc).__name__}); denied")
+        if not isinstance(result, ApprovalResult):
+            return ApprovalResult(False, "error", "approver returned no valid answer; denied")
         return result
 
     def _decide(self, call: ToolCallRequest) -> PolicyDecision:
@@ -144,10 +208,7 @@ class AgentRuntime:
 # ---------------------------------------------------------------------------
 
 PolicyFactory = Callable[[Policy], PolicyChecker]
-
-
-def _placeholder_policy(_: Policy) -> PolicyChecker:
-    return PlaceholderPolicy()  # Phase 4 replaces this with the real engine.
+CONTAINER_LIFETIME_MARGIN = 60  # seconds a container may outlive max_seconds if AgentBox dies
 
 
 @dataclass(frozen=True)
@@ -188,11 +249,13 @@ def _failed(recorder: TraceRecorder, job: AgentJob, message: str, warnings: list
 def run_agent(
     job: AgentJob,
     *,
-    policy_factory: PolicyFactory = _placeholder_policy,
+    policy_factory: PolicyFactory = PolicyEngine,
     use_sandbox: bool = True,
     stop_event: threading.Event | None = None,
+    approver: Approver | None = None,
 ) -> AgentOutcome:
     """Run one agent end to end. Always tries to write a trace; never raises for bad input."""
+    started = time.monotonic()  # max_seconds counts from here
     recorder = TraceRecorder()
     warnings: list[str] = []
     try:
@@ -201,7 +264,8 @@ def run_agent(
     except ConfigError as exc:
         return _failed(recorder, job, str(exc), warnings)
 
-    warnings = [f"unknown policy field ignored: {f}" for f in unknown_policy_fields(policy_cfg)]
+    budget = Budget(policy_cfg.budget.max_tool_calls, policy_cfg.budget.max_seconds, started_at=started)
+    warnings = policy_warnings(policy_cfg)
     if warnings:
         recorder.metadata["warnings"] = warnings
 
@@ -215,7 +279,10 @@ def run_agent(
             return _failed(recorder, job, f"invalid workspace_files: {exc}", warnings)
         if use_sandbox:
             try:
-                sandbox = DockerSandbox(workspace.root)
+                sandbox = DockerSandbox(
+                    workspace.root,
+                    lifetime_seconds=int(budget.max_seconds) + CONTAINER_LIFETIME_MARGIN,
+                )
             except SandboxError as exc:
                 return _failed(recorder, job, str(exc), warnings)
 
@@ -223,8 +290,11 @@ def run_agent(
             model=ScriptedModel(task_cfg.script),
             policy=policy_factory(policy_cfg),
             recorder=recorder,
-            executor=WorkspaceExecutor(workspace, sandbox),
+            executor=WorkspaceExecutor(workspace, sandbox, time_left=budget.time_left),
             stop_event=stop_event,
+            budget=budget,
+            approver=approver,
+            label=f"[{job.task_path.name}]",
         )
         status = runtime.run()
     finally:
@@ -236,6 +306,7 @@ def run_agent(
         else:
             workspace.cleanup()
 
+    recorder.metadata["budget"] = budget.summary()
     outcome = AgentOutcome(job, status, len(recorder.steps), warnings, workspace=kept)
     return _write(recorder, outcome)
 
@@ -243,8 +314,9 @@ def run_agent(
 def run_agents_concurrently(
     jobs: list[AgentJob],
     *,
-    policy_factory: PolicyFactory = _placeholder_policy,
+    policy_factory: PolicyFactory = PolicyEngine,
     use_sandbox: bool = True,
+    approver: Approver | None = None,
 ) -> list[AgentOutcome]:
     """Run all jobs at the same time, each in its own thread (the work is waiting on
     subprocesses, so threads overlap well). On Ctrl-C every agent is stopped and
@@ -254,7 +326,8 @@ def run_agents_concurrently(
     async def main() -> list[AgentOutcome]:
         tasks = [
             asyncio.to_thread(
-                run_agent, job, policy_factory=policy_factory, use_sandbox=use_sandbox, stop_event=stop_event
+                run_agent, job, policy_factory=policy_factory, use_sandbox=use_sandbox,
+                stop_event=stop_event, approver=approver,
             )
             for job in jobs
         ]

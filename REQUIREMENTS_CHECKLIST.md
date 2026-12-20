@@ -12,18 +12,18 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 - [x] Blocked or failed tool returns an error message as the tool result; never crashes the run
 
 ## Part A2: Policy layer
-- [~] Rules enforced in code at call time (not via prompt) (hook in runtime; engine Phase 4)
+- [x] Rules enforced in code at call time (not via prompt)
 - [x] Accepts policy format: `tools.allowed`, `tools.shell.allowed_commands`, `tools.require_approval`, `budget.max_tool_calls`, `budget.max_seconds`
 - [x] Blocked call: agent told it was blocked and why; run continues
-- [ ] Budget exhausted: run stops (`budget_exceeded`)
-- [~] Approval-required tool with no human present (non-interactive) is NOT executed (runtime refuses; approver Phase 4)
-- [ ] `max_tool_calls` counts every model tool call, including blocked ones
-- [ ] `max_seconds` is wall-clock from run start; running processes are killed on expiry
-- [ ] Each run finishes within `max_seconds + 30s`
+- [x] Budget exhausted: run stops (`budget_exceeded`)
+- [x] Approval-required tool with no human present (non-interactive) is NOT executed
+- [x] `max_tool_calls` counts every model tool call, including blocked ones
+- [x] `max_seconds` is wall-clock from run start; running processes are killed on expiry
+- [x] Each run finishes within `max_seconds + 30s` (measured ~1.5 s overrun)
 
 ## Part A3: Trace
 - [x] Records model output (`llm`), `tool_call`, `policy_decision`, `tool_result`
-- [~] `status` ∈ `completed | budget_exceeded | stopped | error`
+- [x] `status` ∈ `completed | budget_exceeded | stopped | error`
 - [x] `decision` ∈ `allowed | blocked | needs_approval`; includes reason
 - [x] `{"text": ...}` turn recorded as an `llm` step
 - [~] Steps numbered; trace explains why the agent did what it did
