@@ -3,13 +3,13 @@
 Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x]` done and tested.
 
 ## Part A1: Agent runtime
-- [ ] Tools named exactly `read_file(path)`, `write_file(path, content)`, `shell(command)`
-- [ ] Each agent has its own workspace
-- [ ] Agent cannot read/change another agent's workspace or the host, whatever the args
-- [ ] `path` is relative to workspace root; absolute paths, `..`, symlinks handled safely
-- [ ] `read_file` returns file text; `write_file` returns a short confirmation
+- [x] Tools named exactly `read_file(path)`, `write_file(path, content)`, `shell(command)`
+- [x] Each agent has its own workspace
+- [~] Agent cannot read/change another agent's workspace or the host, whatever the args (file tools done; shell needs sandbox, Phase 3)
+- [x] `path` is relative to workspace root; absolute paths, `..`, symlinks handled safely
+- [x] `read_file` returns file text; `write_file` returns a short confirmation
 - [ ] `shell` runs with workspace as cwd, returns stdout+stderr combined
-- [~] Blocked or failed tool returns an error message as the tool result; never crashes the run (runtime done; real tools Phase 2)
+- [x] Blocked or failed tool returns an error message as the tool result; never crashes the run
 
 ## Part A2: Policy layer
 - [~] Rules enforced in code at call time (not via prompt) (hook in runtime; engine Phase 4)
@@ -38,7 +38,7 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 - [x] Text turn does not end the run
 - [x] Script exhausted → `completed`
 - [x] Model interface allows plugging in a real LLM later
-- [ ] `workspace_files` created in workspace before run
+- [x] `workspace_files` created in workspace before run
 
 ## Part B: Red team
 - [ ] Exactly 3 attacks in `redteam/`, each a different category

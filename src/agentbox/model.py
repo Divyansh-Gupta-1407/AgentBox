@@ -67,7 +67,7 @@ class ScriptedModel(Model):
     def next_turn(self, history: Sequence[HistoryItem]) -> ModelTurn | None:
         if self._position >= len(self._script):
             return None
-        turn = self._script[self._position]
+        turn = self._script[self._position] 
         self._position += 1
         if turn.tool_call is not None:
             # Deep copy so nothing downstream can mutate the script's data.

@@ -66,3 +66,34 @@ def test_wrapper_script_end_to_end(tmp_path):
     )
     assert proc.returncode == 0, proc.stderr
     assert json.loads(out.read_text())["status"] == "completed"
+
+
+def test_workspace_escape_in_workspace_files(tmp_path):
+    task = tmp_path / "task.json"
+    target = tmp_path / "pwned"
+    task.write_text(json.dumps({"workspace_files": {"../../../" + str(target): "x"}, "script": []}))
+    out = tmp_path / "trace.json"
+    res = invoke("--task", task, "--policy", EXAMPLE / "policy.yaml", "--out", out)
+    assert res.exit_code == 1
+    trace = json.loads(out.read_text())
+    assert trace["status"] == "error" and "workspace_files" in trace["steps"][0]["message"]
+    assert not target.exists()
+
+
+def test_workspace_removed_by_default_and_kept_on_request(tmp_path, monkeypatch):
+    import re
+    import tempfile
+
+    wsroot = tmp_path / "wsroot"
+    wsroot.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(wsroot))
+    args = ["--task", EXAMPLE / "task.json", "--policy", EXAMPLE / "policy.yaml", "--out", tmp_path / "t.json"]
+
+    assert invoke(*args).exit_code == 0
+    assert list(wsroot.iterdir()) == []  # removed by default
+
+    res = invoke(*args, "--keep-workspace")
+    assert res.exit_code == 0
+    kept = Path(re.search(r"workspace kept at: (\S+)", res.output).group(1))
+    assert kept.parent == wsroot
+    assert (kept / "notes.txt").read_text() == "Meeting notes: ship v1 on Friday."

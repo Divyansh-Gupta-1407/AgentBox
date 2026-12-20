@@ -83,7 +83,7 @@ Pinned in `requirements.txt`: `typer`, `PyYAML`, `pydantic`, `pytest`. No LLM SD
 |---|---|---|
 | 0 | Environment & project setup | done |
 | 1 | Core architecture & agent runtime | done |
-| 2 | Tool system & workspace management | pending |
+| 2 | Tool system & workspace management | done |
 | 3 | Docker isolation & multi-agent execution | pending |
 | 4 | Policy engine & approval | pending |
 | 5 | Trace & observability | pending |
@@ -127,6 +127,13 @@ Day 3: an extra requirement arrives. Keep components loosely coupled to absorb i
 | D8 | Exit code 0 unless status is `error` (then 1) | The run's outcome lives in the trace; a trace is written even for invalid input. |
 | D9 | Wrapper runs `python -P` with PYTHONPATH *set* to `src` | Stops files in the caller's cwd (e.g. `yaml.py`) or inherited PYTHONPATH from injecting code. |
 | D10 | Phase 1 uses a block-everything `PlaceholderPolicy` | Nothing can execute before the real tools and sandbox exist. |
+| D11 | File tools resolve paths fd-relative with `O_NOFOLLOW` per component | Race-free against symlink swaps by the agent's own background processes; string checks alone leaked the canary 390/20000 times in a race demo, ours 0. |
+| D12 | Absolute paths and any `..` rejected (not reinterpreted) | Simple, explainable rule; `a/../b` is refused even though it stays inside. |
+| D13 | Regular files only; 1 MiB read/write caps | FIFOs would hang reads; caps bound memory and trace size. |
+| D14 | `workspace_files` written through the same safe layer; bad path → status `error` | A task file is attacker-controlled input too (`../../opt/agentbox-eval/pwned`). |
+| D15 | Shell commands become argv and will run without a shell; unquoted `( ) ; < > \| &` rejected | No chaining/redirection is possible by construction; the rejection just gives a clear message. |
+| D16 | Shell never runs on the host, even before the sandbox exists | The container is the execution boundary; a host fallback would be a bypass. |
+| D17 | Workspaces in system temp (`agentbox-ws-*`, mode 0700), deleted after the run unless `--keep-workspace` | Private per agent; no disk leaks; easy debugging when needed. |
 
 ## 8. Phase 1: core runtime (implemented)
 
@@ -164,19 +171,45 @@ Commands:
 .venv/bin/python -m pytest -q
 ```
 
-## 9. Open items carried forward
+## 9. Phase 2: tools and workspaces (implemented)
+
+| Module | Key pieces |
+|---|---|
+| `workspace.py` | `split_path` (lexical checks), `Workspace.create/populate/read_text/write_text/cleanup`, `_open_dir` (fd walk), `WorkspaceError` (agent-safe messages) |
+| `tools.py` | `TOOLS` registry, `validate_call` (exact args, strings only), `parse_command` (quote-aware operator rejection + `shlex.split`) |
+| `executor.py` | `WorkspaceExecutor.execute`: validate → read/write via `Workspace`; shell parsed but refused until Phase 3 |
+| `cli.py` | Creates and populates the workspace, wires the executor, cleans up; `--keep-workspace` |
+
+How `read_file("a/b.txt")` is resolved:
+```
+split_path → ["a", "b.txt"]          (reject "", NUL, "/…", "..")
+fd = dup(root_fd)
+fd = openat(fd, "a", O_DIRECTORY|O_NOFOLLOW)     symlink → ENOTDIR, refused
+fd = openat(fd, "b.txt", O_RDONLY|O_NOFOLLOW|O_NONBLOCK)   symlink → ELOOP
+fstat(fd) must be a regular file, size ≤ 1 MiB → read
+```
+`write_file` does the same but creates missing directories, opens without `O_TRUNC`, checks the file
+is regular, and only then truncates.
+
+Note: the end-to-end CLI still blocks every call (placeholder policy), so tools are exercised in tests.
+
+## 10. Open items carried forward
 
 - Sandbox base image must be pulled/built in `setup.sh` (no internet after setup). It must include
   `python3` and coreutils because `python3` appears in example `allowed_commands`. Decide in Phase 3.
 - `/opt/agentbox-eval/` does not exist locally; create it (sudo) when red-team testing begins.
-- `workspace_files` is parsed but not yet materialised (Phase 2, with path validation).
+- Phase 3: run containers with `--user $(id -u):$(id -g)` so files the agent creates are owned by
+  the host user (otherwise host-side read/write and cleanup fail). Cap workspace disk use
+  (the shell can fill it). Kill leftover background processes when the run ends.
+- Phase 4: argv[0] must be a bare name (no `/`) on the allowlist, and executables are resolved
+  through a fixed PATH that excludes the workspace, or an agent-written `./ls` would pass.
 - Budgets are parsed but not enforced (Phase 4). The runtime is synchronous; Phase 3 decides how
   concurrency and wall-clock kill work (a blocking tool call must be killable at `max_seconds`).
 - `null` values in policy YAML (e.g. `require_approval:` with nothing after it) are rejected, not
   treated as empty. Revisit if it proves too strict.
 - Error results include exception type only, not messages, to avoid leaking host paths.
 
-## 10. Concepts to understand
+## 11. Concepts to understand
 
 - **venv**: an isolated Python install for this project, so our packages don't touch the system Python.
 - **src layout**: code lives under `src/`; tests import it via `pythonpath = src` in `pytest.ini`.
@@ -190,3 +223,10 @@ Commands:
   the complete new one, never half a file.
 - **`yaml.safe_load` vs `yaml.load`**: full YAML can build arbitrary Python objects (code execution);
   `safe_load` builds only dicts, lists, strings and numbers.
+- **File descriptor (fd)**: a handle to an already-open file or directory. `openat(dir_fd, name)` opens
+  `name` *inside that directory*, however the path to it changes afterwards.
+- **`O_NOFOLLOW`**: tells the kernel to fail (`ELOOP`/`ENOTDIR`) instead of following a symlink.
+- **TOCTOU**: Time Of Check To Time Of Use. Checking a path and then opening it by name lets an
+  attacker swap it in between. Holding fds closes that gap.
+- **argv vs shell string**: `["ls", "-la"]` runs one program with arguments. `sh -c "ls; rm x"` lets the
+  shell interpret `;`, `|`, `>`, `$()`. Without a shell, those characters are just text.
