@@ -197,3 +197,11 @@ def test_sigterm_stops_run_cleanly(tmp_path):
     assert trace["status"] == "stopped" and "SIGTERM" in trace["status_reason"]
     assert subprocess.run(["docker", "ps", "-aq", "--filter", "label=agentbox=1"],
                           capture_output=True, text=True).stdout.strip() == ""
+
+
+def test_unencodable_text_does_not_break_trace_writing(tmp_path):
+    rec = TraceRecorder()
+    rec.add("llm", output="lone \ud800 surrogate")
+    rec.finish("completed", "done")
+    rec.write(tmp_path / "t.json")
+    assert json.loads((tmp_path / "t.json").read_text())["steps"][0]["output"] == "lone \ud800 surrogate"

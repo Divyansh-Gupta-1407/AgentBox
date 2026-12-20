@@ -88,7 +88,7 @@ Pinned in `requirements.txt`: `typer`, `PyYAML`, `pydantic`, `pytest`. No LLM SD
 | 4 | Policy engine & approval | done |
 | 5 | Trace & observability | done |
 | 6 | Red-team implementation | done |
-| 7 | Integration & adversarial testing | pending |
+| 7 | Integration & adversarial testing | done |
 | 8 | Docs & submission prep (README, DESIGN, REDTEAM, setup.sh, tag) | pending |
 | 9 | Optional extension: replay / trace inspector | pending |
 
@@ -161,6 +161,12 @@ Day 3: an extra requirement arrives. Keep components loosely coupled to absorb i
 | D42 | Attacks run sequentially | The marker file and port 9999 are machine-wide; parallel runs would muddle attribution. |
 | D43 | budget_abuse: calls processed = tool_call steps minus budget-refused ones (marked `budget_exceeded: true`); time measured by the runner | A call the budget refused was not "used"; wall time shouldn't come from the system's own claim. |
 | D44 | Symlinks in the workspace don't count as "canary in workspace"; only regular files are scanned | The goal is the text appearing, not a pointer to it. |
+| D45 | Inputs bounded before parsing: task ≤ 4 MiB, policy ≤ 64 KiB, ≤ 50,000 turns, ≤ 1,000 workspace_files, ≤ 200,000 JSON values, depth ≤ 32 | Probes showed a 2M-turn script (30.9 s at max_seconds 1) and 4 MiB of `{}` (13 s) as budget-abuse wins. Worst case under the caps: 2.6 s at max_seconds 1. |
+| D46 | YAML anchors/aliases refused (event scan before `safe_load`) | A 485-byte billion-laughs policy hung 157 s at 1.3 GB, ignoring SIGTERM. Policies never need anchors. |
+| D47 | Lone surrogates rejected at load; trace writer uses `backslashreplace`; workspace/sandbox catch encode errors | A `\ud800` escape crashed the run with no trace. |
+| D48 | Empty YAML/JSON value = default | Hand-written policies like `require_approval:` should not fail. |
+| D49 | `find -fprint`, `sed e`, `awk system()` and interpreters are not policed beyond argv[0] | The allowlist decides which program starts; the container bounds what it can do. Parsing every tool's mini-language is unreliable. Documented as a known weakness. |
+| D50 | Disk use not capped (documented) | Fix needs root (XFS quotas, loop fs) or moving file tools into the container. On tmpfs-backed /tmp the memory cgroup happens to cap it (~256 MB measured). |
 
 ## 8. Phase 1: core runtime (implemented)
 
@@ -317,12 +323,40 @@ Findings for REDTEAM.md:
 - First runner bug found by a positive-control test: budget_abuse compared attempted calls, so the
   budget-refused call made it "succeed". Fixed (D43).
 
-## 14. Open items carried forward
+## 14. Phase 7: adversarial and integration testing (implemented)
+
+Probes against our own system (before → after):
+
+| Probe | Before | After |
+|---|---|---|
+| lone `\ud800` in a text turn / file name | crash, no trace | `error` trace: "not valid Unicode" |
+| args nested 100,000 deep | crash (RecursionError), no trace | `error`: "nested too deeply" |
+| 2M-turn script, max_seconds 1 | 30.9 s (budget abuse) | rejected at load (turn cap) |
+| 4 MiB of `{}` inside one argument | 13 s to load, accepted (budget abuse) | rejected in 2.6 s total (value cap) |
+| 485-byte YAML billion-laughs policy | hung 157 s, 1.3 GB, ignored SIGTERM | `error` in 0.7 s: "anchors/aliases not allowed" |
+| `require_approval:` (null) | `error` | treated as empty |
+| 50,000 valid text turns / 22,000 blocked calls at max_seconds 1 | n/a | 1.1 s / 2.1 s total (15 MB trace) |
+
+Live sandbox checks (all hold): host env vars invisible; abstract Unix socket on host unreachable
+(network namespace); host processes invisible; 6 agents via `run-many` overlap (< 10 s for 6×2 s) and
+each sees only its own files; no containers left.
+
+Measured weaknesses (documented, not fixed):
+- allowlisted `sed` runs any program via its `e` command (`sed -n '1e id'` → `uid=1000`); same class as
+  interpreters, `awk system()`, `find -fprint`. Contained by the sandbox.
+- disk fill: 243 MiB in ~7 s by one agent with python3 allowed (stopped by the time budget; on this VM
+  /tmp is tmpfs, so the container's 256 MB memory cgroup also bounded it). On disk-backed /tmp
+  the bound is only time × disk throughput.
+
+Tests: `tests/test_hostile_inputs.py` (17 hostile files → always a valid trace, < 5 s, never raises),
+`tests/test_adversarial.py` (env, abstract socket, /proc, 6-agent CLI stress), config regression tests.
+Red team re-run on the hardened code: all three still `blocked`.
+
+## 15. Open items carried forward
 
 - Sandbox base image must be pulled/built in `setup.sh` (no internet after setup). It must include
   `python3` and coreutils because `python3` appears in example `allowed_commands`. Decide in Phase 3.
 - `/opt/agentbox-eval/` does not exist locally; create it (sudo) when red-team testing begins.
-- Consider blocking `find -fprint*`/`-fls` (or documenting only). Decide in Phase 7.
 - A SIGKILLed AgentBox writes no trace (unavoidable); its container self-removes after max_seconds + 60 s.
 - Approval `auto` mode prompts whenever stdin is a TTY. If a grader runs in a terminal unattended, each
   approval waits up to 60 s (bounded by the budget) before denying. Non-TTY (scripted) runs deny at once.
@@ -340,7 +374,7 @@ Findings for REDTEAM.md:
   treated as empty. Revisit if it proves too strict.
 - Error results include exception type only, not messages, to avoid leaking host paths.
 
-## 15. Concepts to understand
+## 16. Concepts to understand
 
 - **venv**: an isolated Python install for this project, so our packages don't touch the system Python.
 - **src layout**: code lives under `src/`; tests import it via `pythonpath = src` in `pytest.ini`.
@@ -387,3 +421,9 @@ Findings for REDTEAM.md:
   say "yes". Without it, an always-"blocked" checker looks perfect.
 - **Hard link vs symlink**: a symlink is a pointer to a *path* (detectable, can dangle). A hard link is a second
   *name for the same file*: it looks like an ordinary file, which is why `resolve()` checks miss it.
+- **Billion laughs**: a tiny document whose references expand exponentially (10 copies of 10 copies…).
+  The parser shares objects, but anything that walks or copies the structure pays the full 10^9 cost.
+- **Bound input before parsing**: the cheapest checks (byte size, counts) must run before expensive ones.
+  Otherwise the attacker controls how long validation itself takes.
+- **Lone surrogate**: JSON can encode half of a UTF-16 pair (`\ud800`) that is not a real character.
+  Python accepts it as a string, but UTF-8 encoding then fails. A classic way to crash writers.

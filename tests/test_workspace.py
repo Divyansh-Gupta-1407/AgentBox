@@ -246,3 +246,8 @@ def test_cleanup_handles_read_only_dirs(tmp_path):
     os.chmod(w.root / "locked", 0o500)
     w.cleanup()
     assert not w.root.exists()
+
+
+def test_unencodable_path_rejected():
+    with pytest.raises(WorkspaceError, match="not valid Unicode"):
+        split_path("a\udc80.txt")

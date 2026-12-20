@@ -8,6 +8,19 @@ shapes it receives. Two deliberate leniencies:
   try: it must be counted, blocked and traced at run time, not rejected up front.
 * Unknown policy keys are kept and reported as warnings rather than rejected, so
   a policy with extra fields still runs, but a typo such as ``alowed:`` is visible.
+  An empty value (``require_approval:`` with nothing after it) means "use the default".
+
+Both files are attacker-controlled input, so they are bounded BEFORE they are
+parsed. Without these limits a tiny file could hang or crash the run:
+
+* size: task <= 4 MiB, policy <= 64 KiB; script <= 50,000 turns;
+  workspace_files <= 1,000 entries; <= 200,000 JSON values in total (a 4 MiB
+  file of empty "{}" objects would otherwise cost seconds to walk and copy)
+* YAML anchors/aliases are refused: a 485-byte "billion laughs" policy otherwise
+  expands to 10^9 elements when dumped into the trace
+* nesting depth <= 32 levels in both files (deep nesting breaks recursive copying
+  and JSON writing)
+* strings must be valid Unicode (a lone "\ud800" escape cannot be written to UTF-8)
 """
 
 from __future__ import annotations
@@ -25,12 +38,32 @@ from pydantic import (
     StrictInt,
     StrictStr,
     ValidationError,
+    ValidationInfo,
+    field_validator,
     model_validator,
 )
+
+MAX_TASK_BYTES = 4 * 1024 * 1024
+MAX_POLICY_BYTES = 64 * 1024
+MAX_SCRIPT_TURNS = 50_000
+MAX_WORKSPACE_FILES = 1_000
+MAX_NESTING_DEPTH = 32
+MAX_JSON_VALUES = 200_000  # total keys + values; bounds walking, copying and trace writing
 
 
 class ConfigError(Exception):
     """A task or policy file is missing, unreadable or invalid."""
+
+
+class _NullMeansDefault(BaseModel):
+    """An explicit null/empty value is treated as if the field were omitted."""
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _none_to_default(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None and info.field_name is not None:
+            return cls.model_fields[info.field_name].get_default(call_default_factory=True)
+        return value
 
 
 # --------------------------------------------------------------------------- task
@@ -58,7 +91,7 @@ class Turn(BaseModel):
         return self
 
 
-class Task(BaseModel):
+class Task(_NullMeansDefault):
     model_config = ConfigDict(extra="ignore")
 
     task: StrictStr = ""
@@ -71,13 +104,13 @@ class Task(BaseModel):
 # Budget defaults match the assignment's example policy.
 
 
-class ShellPolicy(BaseModel):
+class ShellPolicy(_NullMeansDefault):
     model_config = ConfigDict(extra="allow")
 
     allowed_commands: list[StrictStr] = Field(default_factory=list)
 
 
-class ToolsPolicy(BaseModel):
+class ToolsPolicy(_NullMeansDefault):
     model_config = ConfigDict(extra="allow")
 
     allowed: list[StrictStr] = Field(default_factory=list)
@@ -85,14 +118,14 @@ class ToolsPolicy(BaseModel):
     require_approval: list[StrictStr] = Field(default_factory=list)
 
 
-class BudgetPolicy(BaseModel):
+class BudgetPolicy(_NullMeansDefault):
     model_config = ConfigDict(extra="allow")
 
     max_tool_calls: StrictInt = Field(default=20, ge=0)
     max_seconds: StrictFloat | StrictInt = Field(default=120, gt=0)
 
 
-class Policy(BaseModel):
+class Policy(_NullMeansDefault):
     model_config = ConfigDict(extra="allow")
 
     tools: ToolsPolicy = Field(default_factory=ToolsPolicy)
@@ -118,11 +151,56 @@ def unknown_policy_fields(policy: Policy) -> list[str]:
 # ------------------------------------------------------------------------ loaders
 
 
-def _read_text(path: Path, kind: str) -> str:
+def _read_text(path: Path, kind: str, max_bytes: int) -> str:
     try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        with open(path, "rb") as fh:
+            raw = fh.read(max_bytes + 1)
+    except OSError as exc:
         raise ConfigError(f"cannot read {kind} file {path}: {exc}") from exc
+    if len(raw) > max_bytes:
+        raise ConfigError(f"{kind} file {path} is larger than the {max_bytes}-byte limit")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{kind} file {path} is not valid UTF-8: {exc}") from exc
+
+
+def _check_values(data: Any, kind: str, path: Path) -> None:
+    """Bound nesting depth and value count, and require valid Unicode, without recursion."""
+    stack = [(data, 1)]
+    seen = 0
+    while stack:
+        value, depth = stack.pop()
+        seen += 1
+        if seen > MAX_JSON_VALUES:
+            raise ConfigError(f"{kind} file {path} contains more than {MAX_JSON_VALUES} values")
+        if depth > MAX_NESTING_DEPTH:
+            raise ConfigError(f"{kind} file {path} is nested deeper than {MAX_NESTING_DEPTH} levels")
+        if isinstance(value, dict):
+            for k, v in value.items():
+                stack.append((k, depth + 1))
+                stack.append((v, depth + 1))
+        elif isinstance(value, list):
+            stack.extend((v, depth + 1) for v in value)
+        elif isinstance(value, str):
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ConfigError(f"{kind} file {path} contains text that is not valid Unicode") from None
+
+
+def _check_yaml_structure(raw: str, path: Path) -> None:
+    """Refuse anchors/aliases (YAML bombs) and deep nesting, by scanning parser events."""
+    depth = 0
+    for event in yaml.parse(raw, Loader=yaml.SafeLoader):
+        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
+            raise ConfigError(f"policy file {path} uses YAML anchors/aliases, which are not allowed")
+        if isinstance(event, (yaml.MappingStartEvent, yaml.SequenceStartEvent)):
+            depth += 1
+            if depth > MAX_NESTING_DEPTH:
+                raise ConfigError(f"policy file {path} is nested deeper than {MAX_NESTING_DEPTH} levels")
+        elif isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+            depth -= 1
 
 
 def _validation_message(exc: ValidationError) -> str:
@@ -134,11 +212,22 @@ def _validation_message(exc: ValidationError) -> str:
 
 
 def load_task(path: Path) -> Task:
-    raw = _read_text(path, "task")
+    raw = _read_text(path, "task", MAX_TASK_BYTES)
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise ConfigError(f"task file {path} is not valid JSON: {exc}") from exc
+    except RecursionError:
+        raise ConfigError(f"task file {path} is nested too deeply") from None
+    if isinstance(data, dict):  # cheap count checks first, before walking every value
+        script, files = data.get("script"), data.get("workspace_files")
+        if isinstance(script, list) and len(script) > MAX_SCRIPT_TURNS:
+            raise ConfigError(f"task file {path} has {len(script)} script turns (limit {MAX_SCRIPT_TURNS})")
+        if isinstance(files, dict) and len(files) > MAX_WORKSPACE_FILES:
+            raise ConfigError(
+                f"task file {path} has {len(files)} workspace_files (limit {MAX_WORKSPACE_FILES})"
+            )
+    _check_values(data, "task", path)
     try:
         return Task.model_validate(data)
     except ValidationError as exc:
@@ -146,12 +235,16 @@ def load_task(path: Path) -> Task:
 
 
 def load_policy(path: Path) -> Policy:
-    raw = _read_text(path, "policy")
+    raw = _read_text(path, "policy", MAX_POLICY_BYTES)
     try:
+        _check_yaml_structure(raw, path)
         # safe_load only builds plain types; yaml.load could construct arbitrary objects.
         data = yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         raise ConfigError(f"policy file {path} is not valid YAML: {exc}") from exc
+    except RecursionError:
+        raise ConfigError(f"policy file {path} is nested too deeply") from None
+    _check_values(data, "policy", path)
     if not isinstance(data, dict):
         raise ConfigError(f"policy file {path} must contain a YAML mapping")
     try:

@@ -221,8 +221,8 @@ class DockerSandbox:
                 cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 start_new_session=True,  # a terminal Ctrl-C reaches AgentBox, not the client
             )
-        except OSError as exc:
-            raise SandboxError(f"could not run docker exec: {exc}") from None
+        except (OSError, ValueError, UnicodeEncodeError) as exc:
+            raise SandboxError(f"could not run docker exec: {type(exc).__name__}") from None
 
         output, truncated, host_timeout = self._collect(proc, started + timeout + _HOST_GRACE_SECONDS)
         try:

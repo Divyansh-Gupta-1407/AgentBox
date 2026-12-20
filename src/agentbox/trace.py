@@ -106,7 +106,9 @@ class TraceRecorder:
         path = Path(path)
         fd, tmp = tempfile.mkstemp(dir=path.parent or ".", prefix=".trace-", suffix=".tmp")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            # backslashreplace: a character UTF-8 cannot encode becomes a \uXXXX
+            # JSON escape instead of crashing the write (defence in depth).
+            with os.fdopen(fd, "w", encoding="utf-8", errors="backslashreplace") as fh:
                 json.dump(self.to_dict(), fh, indent=2, ensure_ascii=False)
                 fh.write("\n")
             os.replace(tmp, path)

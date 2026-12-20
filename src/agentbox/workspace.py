@@ -48,6 +48,10 @@ def split_path(path: object) -> list[str]:
         raise WorkspaceError("path contains a NUL byte")
     if len(path) > MAX_PATH_LENGTH:
         raise WorkspaceError("path is too long")
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        raise WorkspaceError("path is not valid Unicode") from None
     if path.startswith("/"):
         raise WorkspaceError(
             f"{path}: absolute paths are not allowed; use a path relative to the workspace"
