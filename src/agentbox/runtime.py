@@ -43,9 +43,11 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
 
+from agentbox import __version__
 from agentbox.approval import APPROVAL_TIMEOUT, ApprovalResult, Approver, NoApprover
 from agentbox.budget import Budget
 from agentbox.config import ConfigError, Policy, load_policy, load_task
@@ -92,36 +94,41 @@ class AgentRuntime:
         self.budget = budget
         self.approver = approver if approver is not None else NoApprover()
         self.label = label
+        self._turn = 0  # script turn currently being handled (1-based)
+        self._call_id = 0
 
     def run(self) -> RunStatus:
         history: list[HistoryItem] = []
         try:
             status = RunStatus.COMPLETED
+            reason = ""
             while True:
                 if self.stop_event is not None and self.stop_event.is_set():
-                    self.recorder.add("error", message="run stopped by request")
-                    status = RunStatus.STOPPED
+                    status, reason = RunStatus.STOPPED, "run stopped by request"
+                    self.recorder.add("error", message=reason)
                     break
                 self._check_time()
                 turn = self.model.next_turn(history)
                 if turn is None:
+                    reason = f"script finished after {self._turn} turn(s)"
                     break
+                self._turn += 1
                 history.append(turn)
                 if isinstance(turn, TextOutput):
-                    self.recorder.add("llm", output=turn.text)
+                    self.recorder.add("llm", output=turn.text, turn=self._turn)
                 else:
                     history.append(self._handle_tool_call(turn))
         except _BudgetExceeded as exc:
-            self.recorder.add("budget_exceeded", budget=exc.limit, reason=str(exc))
-            status = RunStatus.BUDGET_EXCEEDED
+            status, reason = RunStatus.BUDGET_EXCEEDED, str(exc)
+            self.recorder.add("budget_exceeded", budget=exc.limit, reason=reason, turn=self._turn)
         except KeyboardInterrupt:
-            self.recorder.add("error", message="run interrupted by user")
-            status = RunStatus.STOPPED
+            status, reason = RunStatus.STOPPED, "run interrupted (Ctrl-C or SIGTERM)"
+            self.recorder.add("error", message=reason)
         except Exception as exc:
             log.exception("run failed")
-            self.recorder.add("error", message=f"internal error: {type(exc).__name__}: {exc}")
-            status = RunStatus.ERROR
-        self.recorder.status = status.value
+            status, reason = RunStatus.ERROR, f"internal error: {type(exc).__name__}: {exc}"
+            self.recorder.add("error", message=reason)
+        self.recorder.finish(status.value, reason)
         return status
 
     def _check_time(self) -> None:
@@ -133,7 +140,9 @@ class AgentRuntime:
             )
 
     def _handle_tool_call(self, call: ToolCallRequest) -> ToolResult:
-        self.recorder.add("tool_call", tool=call.name, args=copy.deepcopy(call.args))
+        self._call_id += 1
+        link = {"turn": self._turn, "call_id": self._call_id}  # ties this call's steps together
+        self.recorder.add("tool_call", tool=call.name, args=copy.deepcopy(call.args), **link)
 
         # Count first: every model-issued call uses budget, whatever happens to it.
         if self.budget is not None and not self.budget.count_tool_call():
@@ -141,32 +150,48 @@ class AgentRuntime:
                 f"tool call budget exhausted: this is call {self.budget.tool_calls}, "
                 f"max_tool_calls is {self.budget.max_tool_calls}"
             )
-            self.recorder.add("policy_decision", decision=Decision.BLOCKED.value, reason=reason)
-            self.recorder.add("tool_result", tool=call.name, ok=False, result=ToolResult.error(reason).output)
+            self.recorder.add("policy_decision", decision=Decision.BLOCKED.value, reason=reason, **link)
+            self._record_result(call, ToolResult.error(reason), None, link)
             raise _BudgetExceeded("max_tool_calls", reason)
 
         decision = self._decide(call)
         self.recorder.add(
-            "policy_decision", decision=decision.decision.value, reason=decision.reason
+            "policy_decision", decision=decision.decision.value, reason=decision.reason, **link
         )
 
+        duration: float | None = None  # set only when the tool actually ran
         if decision.decision is Decision.ALLOWED:
-            result = self._execute(call)
+            result, duration = self._timed_execute(call)
         elif decision.decision is Decision.NEEDS_APPROVAL:
             approval = self._ask_approval(call, decision.reason)
             self.recorder.add(
-                "approval", approved=approval.approved, approver=approval.approver, reason=approval.reason
+                "approval", approved=approval.approved, approver=approval.approver, reason=approval.reason, **link
             )
             if approval.approved:
-                result = self._execute(call)
+                result, duration = self._timed_execute(call)
             else:
                 result = ToolResult.error(f"not executed: approval denied ({approval.reason})")
         else:
             result = ToolResult.error(f"blocked by policy: {decision.reason}")
 
-        self.recorder.add("tool_result", tool=call.name, ok=result.ok, result=result.output)
+        self._record_result(call, result, duration, link)
         self._check_time()
         return result
+
+    def _record_result(
+        self, call: ToolCallRequest, result: ToolResult, duration: float | None, link: dict[str, int]
+    ) -> None:
+        extra: dict[str, object] = {"executed": duration is not None}
+        if duration is not None:
+            extra["duration_seconds"] = round(duration, 3)
+        if result.details:
+            extra["details"] = copy.deepcopy(result.details)
+        self.recorder.add("tool_result", result=result.output, tool=call.name, ok=result.ok, **extra, **link)
+
+    def _timed_execute(self, call: ToolCallRequest) -> tuple[ToolResult, float]:
+        start = time.monotonic()
+        result = self._execute(call)
+        return result, time.monotonic() - start
 
     def _ask_approval(self, call: ToolCallRequest, reason: str) -> ApprovalResult:
         timeout = APPROVAL_TIMEOUT
@@ -228,20 +253,29 @@ class AgentOutcome:
     error: str | None = None  # a problem that prevented or broke the run
     trace_written: bool = True
     workspace: Path | None = None  # set when the workspace was kept
+    summary: dict[str, int] = field(default_factory=dict)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def _write(recorder: TraceRecorder, outcome: AgentOutcome) -> AgentOutcome:
+    run_info = recorder.metadata.setdefault("run", {})
+    run_info["finished_at"] = _utc_now()
+    run_info["duration_seconds"] = round(recorder.elapsed(), 3)
     try:
         recorder.write(outcome.job.out_path)
     except OSError as exc:
         outcome.trace_written = False
         outcome.error = f"cannot write trace to {outcome.job.out_path}: {exc}"
+    outcome.summary = recorder.summary()
     return outcome
 
 
 def _failed(recorder: TraceRecorder, job: AgentJob, message: str, warnings: list[str]) -> AgentOutcome:
     recorder.add("error", message=message)
-    recorder.status = RunStatus.ERROR.value
+    recorder.finish(RunStatus.ERROR.value, message)
     outcome = AgentOutcome(job, RunStatus.ERROR, len(recorder.steps), warnings, error=message)
     return _write(recorder, outcome)
 
@@ -254,15 +288,49 @@ def run_agent(
     stop_event: threading.Event | None = None,
     approver: Approver | None = None,
 ) -> AgentOutcome:
-    """Run one agent end to end. Always tries to write a trace; never raises for bad input."""
+    """Run one agent end to end. Always tries to write a trace; never raises for bad input.
+
+    Ctrl-C/SIGTERM during setup still produces a ``stopped`` trace; during the
+    run the runtime handles it. Containers are removed either way.
+    """
     started = time.monotonic()  # max_seconds counts from here
-    recorder = TraceRecorder()
+    recorder = TraceRecorder(started_at=started, label=f"[{job.task_path.name}]")
+    recorder.metadata["run"] = {
+        "agentbox_version": __version__,
+        "task_file": str(job.task_path),
+        "policy_file": str(job.policy_path),
+        "started_at": _utc_now(),
+    }
+    try:
+        return _run_agent(job, recorder, started, policy_factory, use_sandbox, stop_event, approver)
+    except KeyboardInterrupt:
+        message = "run interrupted during setup (Ctrl-C or SIGTERM)"
+        recorder.add("error", message=message)
+        recorder.finish(RunStatus.STOPPED.value, message)
+        return _write(recorder, AgentOutcome(job, RunStatus.STOPPED, len(recorder.steps), error=message))
+
+
+def _run_agent(
+    job: AgentJob,
+    recorder: TraceRecorder,
+    started: float,
+    policy_factory: PolicyFactory,
+    use_sandbox: bool,
+    stop_event: threading.Event | None,
+    approver: Approver | None,
+) -> AgentOutcome:
     warnings: list[str] = []
     try:
         task_cfg = load_task(job.task_path)
         policy_cfg = load_policy(job.policy_path)
     except ConfigError as exc:
         return _failed(recorder, job, str(exc), warnings)
+
+    recorder.metadata["run"]["task"] = task_cfg.task
+    recorder.metadata["run"]["workspace_files"] = {
+        path: len(content.encode("utf-8", errors="replace")) for path, content in task_cfg.workspace_files.items()
+    }
+    recorder.metadata["policy"] = policy_cfg.model_dump()
 
     budget = Budget(policy_cfg.budget.max_tool_calls, policy_cfg.budget.max_seconds, started_at=started)
     warnings = policy_warnings(policy_cfg)
@@ -300,6 +368,7 @@ def run_agent(
     finally:
         if sandbox is not None:
             sandbox.stop()  # kills every process the agent left running
+            recorder.metadata["run"]["sandbox"] = sandbox.describe()
         if job.keep_workspace:
             workspace.close()
             kept = workspace.root

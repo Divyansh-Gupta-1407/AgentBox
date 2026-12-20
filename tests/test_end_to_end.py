@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from trace_checks import assert_valid_trace
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -20,7 +22,9 @@ def agentbox(tmp_path, task, policy, *extra, stdin=None, timeout=120):
          "--out", out, *extra],
         input=stdin, capture_output=True, text=True, timeout=timeout, cwd=tmp_path,
     )
-    return proc, json.loads(out.read_text()), time.monotonic() - start
+    trace = json.loads(out.read_text())
+    assert_valid_trace(trace)  # every end-to-end trace must satisfy the invariants
+    return proc, trace, time.monotonic() - start
 
 
 def containers():

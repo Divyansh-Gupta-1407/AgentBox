@@ -26,7 +26,7 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 - [x] `status` ∈ `completed | budget_exceeded | stopped | error`
 - [x] `decision` ∈ `allowed | blocked | needs_approval`; includes reason
 - [x] `{"text": ...}` turn recorded as an `llm` step
-- [~] Steps numbered; trace explains why the agent did what it did
+- [x] Steps numbered; trace explains why the agent did what it did (turn/call_id links, status_reason, policy snapshot)
 - [x] Extra fields allowed, required fields never removed
 
 ## Part A4: Concurrency

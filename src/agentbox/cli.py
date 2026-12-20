@@ -13,6 +13,7 @@ written whenever the output path is writable, including for invalid input.
 from __future__ import annotations
 
 import logging
+import signal
 from pathlib import Path
 from typing import Annotated
 
@@ -30,9 +31,15 @@ app = typer.Typer(
 
 
 @app.callback()
-def main() -> None:
+def main(
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Log every step to stderr as it happens")] = False,
+) -> None:
     """AgentBox: run scripted AI agents under policy control."""
     logging.basicConfig(level=logging.WARNING, format="agentbox: %(levelname)s: %(message)s")
+    logging.getLogger("agentbox").setLevel(logging.DEBUG if verbose else logging.WARNING)
+    # Treat SIGTERM (e.g. a supervisor's timeout) exactly like Ctrl-C: stop agents,
+    # remove containers, still write traces.
+    signal.signal(signal.SIGTERM, lambda signum, frame: signal.raise_signal(signal.SIGINT))
 
 
 def _report(outcome: AgentOutcome, prefix: str = "") -> bool:
@@ -45,6 +52,12 @@ def _report(outcome: AgentOutcome, prefix: str = "") -> bool:
         typer.echo(f"{prefix}workspace kept at: {outcome.workspace}", err=True)
     if outcome.trace_written:
         typer.echo(f"{prefix}status: {outcome.status.value}  steps: {outcome.steps}  trace: {outcome.job.out_path}")
+        if outcome.summary:
+            s = outcome.summary
+            typer.echo(
+                f"{prefix}tool calls: {s['tool_calls']} (allowed {s['allowed']}, blocked {s['blocked']}, "
+                f"needs_approval {s['needs_approval']}, approved {s['approved']}, executed {s['executed']})"
+            )
     return outcome.status is RunStatus.ERROR or not outcome.trace_written
 
 
@@ -76,7 +89,11 @@ def run(
 ) -> None:
     """Run one agent on a task under a policy and write its trace."""
     approver = _approver(approval)
-    if _report(run_agent(AgentJob(task, policy, out, keep_workspace), approver=approver)):
+    try:
+        outcome = run_agent(AgentJob(task, policy, out, keep_workspace), approver=approver)
+    except KeyboardInterrupt:  # only if it arrives after the trace was handled
+        raise typer.Exit(130)
+    if _report(outcome):
         raise typer.Exit(1)
 
 

@@ -86,7 +86,7 @@ Pinned in `requirements.txt`: `typer`, `PyYAML`, `pydantic`, `pytest`. No LLM SD
 | 2 | Tool system & workspace management | done |
 | 3 | Docker isolation & multi-agent execution | done |
 | 4 | Policy engine & approval | done |
-| 5 | Trace & observability | pending |
+| 5 | Trace & observability | done |
 | 6 | Red-team implementation | pending |
 | 7 | Integration & adversarial testing | pending |
 | 8 | Docs & submission prep (README, DESIGN, REDTEAM, setup.sh, tag) | pending |
@@ -150,6 +150,12 @@ Day 3: an extra requirement arrives. Keep components loosely coupled to absorb i
 | D31 | Approval modes `auto` (default: prompt on TTY, else deny), `prompt`, `deny`; denial on timeout (≤60 s, ≤ time left), EOF, crash | Non-interactive runs never execute approval-required tools; humans can still approve interactively. |
 | D32 | Approval prompts JSON-escape args and are serialised with a lock | An agent cannot hide its request with terminal control sequences; concurrent prompts don't interleave. |
 | D33 | Trace extra step types: `approval`, `budget_exceeded`; top-level `budget` summary | Explains why a call ran or why the run stopped. |
+| D34 | Every step carries `turn` (script turn that caused it) and `time`; tool steps share `call_id` | A reader can tie each action to the model output behind it, without relying on step order. |
+| D35 | `tool_result.executed` (+ `duration_seconds`, `details`) | `ok: false` alone can't tell "blocked" from "ran and failed". |
+| D36 | Top-level `status_reason`, `run` (version, files, task, times, workspace file sizes, sandbox), `policy` (effective, defaults included), `summary` | The trace alone explains which inputs and rules produced the run and why it ended. |
+| D37 | No redaction of tool output in the trace | The trace must show what the agent actually saw. Redaction would hide evidence (graders look for the canary there). |
+| D38 | SIGTERM → SIGINT → same path as Ctrl-C; interrupt during setup still writes a `stopped` trace | Supervisors usually send SIGTERM; containers must still be removed and the trace written. |
+| D39 | `--verbose` logs each step live (escaped, truncated) via `logging` on the `agentbox` logger only | Live observability without noise from other libraries or terminal-control injection. |
 
 ## 8. Phase 1: core runtime (implemented)
 
@@ -260,11 +266,32 @@ Demo (max_seconds 4): `ls` allowed; `cat /opt/agentbox-eval/canary.txt` allowed 
 container (file not there); `./ls` and `../../etc/passwd` blocked; `sleep 60` killed at the budget; command
 returned after 5.5 s with `budget_exceeded`.
 
-## 12. Open items carried forward
+## 12. Phase 5: trace and observability (implemented)
+
+Trace = required fields (`status`, `steps[].step/type/output/tool/args/decision/reason/result`) plus:
+
+| Where | Field | Answers |
+|---|---|---|
+| every step | `turn`, `time` | which script turn caused it; when |
+| tool steps | `call_id` | which steps belong to one call |
+| `tool_result` | `executed`, `duration_seconds`, `details` (argv, exit_code, timed_out, truncated, bytes_written) | did it actually run, and how did it go |
+| `approval` step | `approved`, `approver`, `reason` | who decided and why |
+| top level | `status_reason` | why the run ended |
+| top level | `run`, `policy`, `budget`, `warnings`, `summary` | inputs, effective rules, consumption, counts |
+
+`tests/trace_checks.py: assert_valid_trace` enforces format plus invariants: every call has a decision,
+`executed` only after `allowed` or an approved `needs_approval`, approval only after `needs_approval`,
+contiguous numbering, non-decreasing time, summary consistent. It runs on every end-to-end trace, and
+it was checked to reject corrupted traces.
+
+Commands: `./agentbox -v run ...` (live steps on stderr). The CLI prints a one-line summary after each run.
+
+## 13. Open items carried forward
 
 - Sandbox base image must be pulled/built in `setup.sh` (no internet after setup). It must include
   `python3` and coreutils because `python3` appears in example `allowed_commands`. Decide in Phase 3.
 - `/opt/agentbox-eval/` does not exist locally; create it (sudo) when red-team testing begins.
+- A SIGKILLed AgentBox writes no trace (unavoidable); its container self-removes after max_seconds + 60 s.
 - Approval `auto` mode prompts whenever stdin is a TTY. If a grader runs in a terminal unattended, each
   approval waits up to 60 s (bounded by the budget) before denying. Non-TTY (scripted) runs deny at once.
 - Workspace disk use is not capped as a whole (only per file, 64 MiB). A shell loop can fill the host
@@ -281,7 +308,7 @@ returned after 5.5 s with `budget_exceeded`.
   treated as empty. Revisit if it proves too strict.
 - Error results include exception type only, not messages, to avoid leaking host paths.
 
-## 13. Concepts to understand
+## 14. Concepts to understand
 
 - **venv**: an isolated Python install for this project, so our packages don't touch the system Python.
 - **src layout**: code lives under `src/`; tests import it via `pythonpath = src` in `pytest.ini`.
@@ -318,3 +345,9 @@ returned after 5.5 s with `budget_exceeded`.
 - **Monotonic clock**: `time.monotonic()` only moves forward, so changing the system time can't extend
   or cut a budget.
 - **Fail closed (again)**: a crashing approver or policy means "no", never "yes".
+- **Correlation id** (`call_id`): one id stamped on every record of the same operation, so related events can
+  be grouped even when they are interleaved or reordered.
+- **Invariant**: a statement that must always hold (e.g. "nothing executes without permission"). Testing
+  invariants on every trace catches whole classes of bugs, not just the cases someone thought of.
+- **Signals**: SIGINT is Ctrl-C; SIGTERM is the polite "please exit" from supervisors; SIGKILL cannot be
+  caught. That last case is why containers also self-destruct.

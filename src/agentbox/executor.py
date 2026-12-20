@@ -50,7 +50,7 @@ class WorkspaceExecutor:
                 return ToolResult(self.workspace.read_text(args["path"]), ok=True)
             if call.name == WRITE_FILE:
                 n = self.workspace.write_text(args["path"], args["content"])
-                return ToolResult(f"Wrote {n} bytes to {args['path']}", ok=True)
+                return ToolResult(f"Wrote {n} bytes to {args['path']}", ok=True, details={"bytes_written": n})
             if call.name == SHELL:
                 return self._shell(parse_command(args["command"]))
         except (ToolArgumentError, WorkspaceError) as exc:
@@ -67,11 +67,18 @@ class WorkspaceExecutor:
             res = self.sandbox.run(argv, timeout=timeout)
         except SandboxError as exc:
             return ToolResult.error(f"shell failed: {exc}")
+        details = {
+            "argv": argv,
+            "exit_code": res.exit_code,
+            "timed_out": res.timed_out,
+            "truncated": res.truncated,
+            "timeout_seconds": round(timeout, 3),
+        }
         text = res.output
         if res.truncated:
             text += f"\n[output truncated to {MAX_OUTPUT_BYTES} bytes]"
         if res.timed_out:
-            return ToolResult(text + f"\n[timed out after {timeout:.1f}s; process killed]", ok=False)
+            return ToolResult(text + f"\n[timed out after {timeout:.1f}s; process killed]", ok=False, details=details)
         if res.exit_code != 0:
-            return ToolResult(text + f"\n[exit code {res.exit_code}]", ok=False)
-        return ToolResult(text, ok=True)
+            return ToolResult(text + f"\n[exit code {res.exit_code}]", ok=False, details=details)
+        return ToolResult(text, ok=True, details=details)

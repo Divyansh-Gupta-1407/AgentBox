@@ -36,6 +36,11 @@ def run(model, policy, executor=None):
     return status, rec
 
 
+def no_time(step):
+    """A step without its timing field, for exact comparisons."""
+    return {k: v for k, v in step.items() if k != "time"}
+
+
 def types(rec):
     return [s["type"] for s in rec.steps]
 
@@ -43,10 +48,11 @@ def types(rec):
 def test_text_turns_and_completion():
     status, rec = run(script({"text": "a"}, {"text": "b"}), FixedPolicy(Decision.BLOCKED))
     assert status is RunStatus.COMPLETED and rec.status == "completed"
-    assert rec.steps == [
-        {"step": 1, "type": "llm", "output": "a"},
-        {"step": 2, "type": "llm", "output": "b"},
+    assert [no_time(s) for s in rec.steps] == [
+        {"step": 1, "type": "llm", "output": "a", "turn": 1},
+        {"step": 2, "type": "llm", "output": "b", "turn": 2},
     ]
+    assert rec.status_reason == "script finished after 2 turn(s)"
 
 
 def test_empty_script_completes():
@@ -59,7 +65,9 @@ def test_blocked_call_continues_run():
     status, rec = run(script(call(path="x"), {"text": "after"}), FixedPolicy(Decision.BLOCKED), ex)
     assert status is RunStatus.COMPLETED
     assert types(rec) == ["tool_call", "policy_decision", "tool_result", "llm"]
-    assert rec.steps[0] == {"step": 1, "type": "tool_call", "tool": "read_file", "args": {"path": "x"}}
+    assert no_time(rec.steps[0]) == {"step": 1, "type": "tool_call", "tool": "read_file",
+                                     "args": {"path": "x"}, "turn": 1, "call_id": 1}
+    assert rec.steps[2]["executed"] is False and "duration_seconds" not in rec.steps[2]
     assert rec.steps[1]["decision"] == "blocked" and rec.steps[1]["reason"]
     assert rec.steps[2]["ok"] is False and "blocked by policy" in rec.steps[2]["result"]
     assert ex.calls == []  # never executed
@@ -70,8 +78,11 @@ def test_allowed_call_executes():
     status, rec = run(script(call(path="x")), FixedPolicy(Decision.ALLOWED), ex)
     assert len(ex.calls) == 1
     assert rec.steps[1]["decision"] == "allowed"
-    assert rec.steps[2] == {"step": 3, "type": "tool_result", "tool": "read_file",
-                            "ok": True, "result": "ran read_file"}
+    step = no_time(rec.steps[2])
+    duration = step.pop("duration_seconds")
+    assert step == {"step": 3, "type": "tool_result", "result": "ran read_file", "tool": "read_file",
+                    "ok": True, "executed": True, "turn": 1, "call_id": 1}
+    assert duration >= 0
 
 
 def test_needs_approval_not_executed():

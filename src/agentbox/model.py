@@ -39,10 +39,15 @@ class ToolCallRequest:
 
 @dataclass(frozen=True)
 class ToolResult:
-    """What the agent is told after a tool call (success, block or failure)."""
+    """What the agent is told after a tool call (success, block or failure).
+
+    ``details`` is structured information for the trace only (exit code,
+    timeout, bytes written...). It is not part of what the model sees.
+    """
 
     output: str
     ok: bool
+    details: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def error(cls, message: str) -> ToolResult:

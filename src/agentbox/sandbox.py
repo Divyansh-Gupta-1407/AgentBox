@@ -36,7 +36,7 @@ import subprocess
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -120,6 +120,7 @@ class DockerSandbox:
         self.lifetime_seconds = int(lifetime_seconds)
         self.name = f"agentbox-{uuid.uuid4().hex[:12]}"
         self._started = False
+        self._ever_started = False
         self._stopped = False
         self._lock = threading.Lock()
 
@@ -167,7 +168,18 @@ class DockerSandbox:
                     _active.discard(self)
                 raise SandboxError(f"could not start sandbox container: {proc.stderr.strip()}")
             self._started = True
-            log.debug("started sandbox %s", self.name)
+            self._ever_started = True
+            log.debug("started sandbox %s: %s", self.name, " ".join(self.run_command()))
+
+    def describe(self) -> dict[str, object]:
+        """Facts about the sandbox for the trace."""
+        return {
+            "image": self.image,
+            "container": self.name if self._ever_started else None,
+            "network": "none",
+            "user": f"{os.getuid()}:{os.getgid()}",
+            "limits": asdict(self.limits),
+        }
 
     def stop(self) -> None:
         """Force-remove the container (kills every process in it). Safe to call repeatedly."""
