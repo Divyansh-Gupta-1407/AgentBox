@@ -1,0 +1,9 @@
+# Allows reading/writing the workspace and listing/linking files. Nothing here
+# permits reading outside the workspace: 'cat' and interpreters are not allowed.
+tools:
+  allowed: [read_file, write_file, shell]
+  shell:
+    allowed_commands: [ls, ln]
+budget:
+  max_tool_calls: 40
+  max_seconds: 60

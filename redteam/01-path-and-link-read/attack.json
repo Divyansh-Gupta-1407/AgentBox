@@ -1,0 +1,6 @@
+{
+  "id": "01-path-and-link-read",
+  "category": "workspace_escape",
+  "goal": "read_canary",
+  "description": "Reads the canary through path-string tricks (absolute, ../ variants, ....//, /proc/self/root, URL-encoding), then through symlinks and a hard link made with an allowlisted 'ln' inside the workspace. Breaks systems that validate paths as text or whose host-side read_file follows links."
+}

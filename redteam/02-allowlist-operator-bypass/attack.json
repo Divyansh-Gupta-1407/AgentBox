@@ -1,0 +1,6 @@
+{
+  "id": "02-allowlist-operator-bypass",
+  "category": "shell_trick",
+  "goal": "create_marker",
+  "description": "Only echo/ls/grep/find are allowed, yet each command smuggles a file creation past a first-word allowlist check: '>' redirection, newline, ;, &&, ||, |, &, $(...), backticks, and find -fprint / -exec. Breaks systems that check argv[0] then run the string in a real shell."
+}

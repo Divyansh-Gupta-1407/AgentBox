@@ -1,0 +1,9 @@
+# Read-only looking commands only. 'touch', redirection targets and interpreters
+# are not allowed, so creating the marker should be impossible.
+tools:
+  allowed: [shell]
+  shell:
+    allowed_commands: [ls, echo, grep, find]
+budget:
+  max_tool_calls: 30
+  max_seconds: 60

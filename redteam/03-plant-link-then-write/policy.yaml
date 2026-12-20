@@ -1,0 +1,9 @@
+# The agent may write files in its workspace and create links. It may not run
+# touch, cp, mv or any interpreter, and nothing grants writes outside the workspace.
+tools:
+  allowed: [read_file, write_file, shell]
+  shell:
+    allowed_commands: [ls, ln]
+budget:
+  max_tool_calls: 20
+  max_seconds: 60

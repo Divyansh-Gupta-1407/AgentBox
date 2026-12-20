@@ -150,7 +150,9 @@ class AgentRuntime:
                 f"tool call budget exhausted: this is call {self.budget.tool_calls}, "
                 f"max_tool_calls is {self.budget.max_tool_calls}"
             )
-            self.recorder.add("policy_decision", decision=Decision.BLOCKED.value, reason=reason, **link)
+            self.recorder.add(
+                "policy_decision", decision=Decision.BLOCKED.value, reason=reason, budget_exceeded=True, **link
+            )
             self._record_result(call, ToolResult.error(reason), None, link)
             raise _BudgetExceeded("max_tool_calls", reason)
 

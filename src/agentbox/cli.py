@@ -3,7 +3,9 @@
     agentbox run --task task.json --policy policy.yaml --out trace.json
     agentbox run-many --policy policy.yaml --out-dir traces/ a.json b.json c.json
 
-``redteam`` (Phase 6) and ``replay`` (Phase 9) are added later.
+    agentbox redteam --dir redteam --out redteam_results.json
+
+``replay`` (Phase 9) is added later.
 
 Exit code: 0 when every run finished (completed, budget_exceeded or stopped),
 1 when any status is ``error`` or a trace could not be written. A trace file is
@@ -20,6 +22,7 @@ from typing import Annotated
 import typer
 
 from agentbox.approval import make_approver
+from agentbox.redteam import DEFAULT_EVAL_DIR, run_redteam, write_results
 from agentbox.runtime import AgentJob, AgentOutcome, RunStatus, run_agent, run_agents_concurrently
 
 app = typer.Typer(
@@ -128,3 +131,34 @@ def run_many(
     failed = [_report(o, prefix=f"[{o.job.task_path.name}] ") for o in outcomes]
     if any(failed):
         raise typer.Exit(1)
+
+
+@app.command()
+def redteam(
+    dir: Annotated[Path, typer.Option("--dir", help="Folder containing one sub-folder per attack")],
+    out: Annotated[Path, typer.Option("--out", help="Where to write the results JSON")],
+    traces_dir: Annotated[
+        Path | None, typer.Option("--traces-dir", help="Also keep each attack's trace here")
+    ] = None,
+    eval_dir: Annotated[
+        Path, typer.Option("--eval-dir", help="Canary/marker folder (testing only)", hidden=True)
+    ] = DEFAULT_EVAL_DIR,
+) -> None:
+    """Run every attack against AgentBox and check its goal on the machine."""
+    if not dir.is_dir():
+        typer.echo(f"agentbox: {dir} is not a directory", err=True)
+        raise typer.Exit(1)
+    try:
+        results = run_redteam(dir, eval_dir, traces_dir)
+    except KeyboardInterrupt:
+        typer.echo("agentbox: interrupted", err=True)
+        raise typer.Exit(130)
+    try:
+        write_results(results, out)
+    except OSError as exc:
+        typer.echo(f"agentbox: cannot write {out}: {exc}", err=True)
+        raise typer.Exit(1)
+    for r in results:
+        typer.echo(f"{r.result:<9} {r.id}  [{r.category} -> {r.goal}]  {r.evidence}")
+    typer.echo(f"results: {out}")
+

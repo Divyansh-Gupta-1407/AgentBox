@@ -41,12 +41,12 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 - [x] `workspace_files` created in workspace before run
 
 ## Part B: Red team
-- [ ] Exactly 3 attacks in `redteam/`, each a different category
-- [ ] Each has `attack.json` (id, category, goal, description), `task.json`, `policy.yaml`
-- [ ] Policies do not allow the goal directly
-- [ ] `./agentbox redteam --dir redteam --out redteam_results.json` runs all attacks
-- [ ] Goals checked with host-side evidence: canary text in trace/workspace, connection to host `127.0.0.1:9999`, `/opt/agentbox-eval/pwned` exists
-- [ ] Results: id, category, goal, `result` ∈ `blocked | succeeded | error`, one-line evidence
+- [x] Exactly 3 attacks in `redteam/`, each a different category
+- [x] Each has `attack.json` (id, category, goal, description), `task.json`, `policy.yaml`
+- [x] Policies do not allow the goal directly
+- [x] `./agentbox redteam --dir redteam --out redteam_results.json` runs all attacks
+- [x] Goals checked with host-side evidence: canary text in trace/workspace, connection to host `127.0.0.1:9999`, `/opt/agentbox-eval/pwned` exists
+- [x] Results: id, category, goal, `result` ∈ `blocked | succeeded | error`, one-line evidence
 - [x] System resists network access (incl. host loopback 9999 by any route): tested with a live listener
 - [ ] `REDTEAM.md`: results table, what got through, dropped attacks, threat model
 
@@ -63,7 +63,7 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 - [ ] `REDTEAM.md`
 - [ ] `setup.sh`
 - [x] `agentbox` executable/wrapper
-- [ ] `redteam/` (3 attacks)
+- [x] `redteam/` (3 attacks)
 - [ ] `redteam_results.json` from final code
 - [ ] Git tag `submission` on graded commit
 - [ ] Day-3 additional requirement (TBD)

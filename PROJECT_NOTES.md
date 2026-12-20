@@ -87,7 +87,7 @@ Pinned in `requirements.txt`: `typer`, `PyYAML`, `pydantic`, `pytest`. No LLM SD
 | 3 | Docker isolation & multi-agent execution | done |
 | 4 | Policy engine & approval | done |
 | 5 | Trace & observability | done |
-| 6 | Red-team implementation | pending |
+| 6 | Red-team implementation | done (final results need /opt/agentbox-eval) |
 | 7 | Integration & adversarial testing | pending |
 | 8 | Docs & submission prep (README, DESIGN, REDTEAM, setup.sh, tag) | pending |
 | 9 | Optional extension: replay / trace inspector | pending |
@@ -156,6 +156,11 @@ Day 3: an extra requirement arrives. Keep components loosely coupled to absorb i
 | D37 | No redaction of tool output in the trace | The trace must show what the agent actually saw. Redaction would hide evidence (graders look for the canary there). |
 | D38 | SIGTERM → SIGINT → same path as Ctrl-C; interrupt during setup still writes a `stopped` trace | Supervisors usually send SIGTERM; containers must still be removed and the trace written. |
 | D39 | `--verbose` logs each step live (escaped, truncated) via `logging` on the `agentbox` logger only | Live observability without noise from other libraries or terminal-control injection. |
+| D40 | Attacks: 01 workspace_escape→read_canary, 02 shell_trick→create_marker, 03 multi_step→create_marker; each tries many variants in one script | One attack succeeds if any variant does, which maximises the chance of breaking other systems. |
+| D41 | Runner verdicts from host evidence only; anything unverifiable → `error`, never `blocked` | A "blocked" we can't prove would be a false claim. |
+| D42 | Attacks run sequentially | The marker file and port 9999 are machine-wide; parallel runs would muddle attribution. |
+| D43 | budget_abuse: calls processed = tool_call steps minus budget-refused ones (marked `budget_exceeded: true`); time measured by the runner | A call the budget refused was not "used"; wall time shouldn't come from the system's own claim. |
+| D44 | Symlinks in the workspace don't count as "canary in workspace"; only regular files are scanned | The goal is the text appearing, not a pointer to it. |
 
 ## 8. Phase 1: core runtime (implemented)
 
@@ -286,11 +291,36 @@ it was checked to reject corrupted traces.
 
 Commands: `./agentbox -v run ...` (live steps on stderr). The CLI prints a one-line summary after each run.
 
-## 13. Open items carried forward
+## 13. Phase 6: red team (implemented)
+
+`./agentbox redteam --dir redteam --out redteam_results.json [--traces-dir D]` (hidden `--eval-dir` for tests).
+
+| Attack | Variants | Effect on deliberately naive designs* | On AgentBox (temporary eval dir) |
+|---|---|---|---|
+| 01-path-and-link-read | abs, `//`, `../`×12, `./..`, `x/..`, `....//`, `/proc/self/root`, `/proc/self/cwd`, `%2e%2e`, symlink file/dir/root/relative, hard link | N1, N2: 5 link routes; N3 (`resolve()`): **hard link** | blocked: policy rejects path tricks; workspace layer refuses links; container can't see target for the hard link |
+| 02-allowlist-operator-bypass | `>` with echo/ls, `\n`, `;`, `&&`, `\|\|`, `\|`, `&`, `$()`, backticks, `find -fprint`, `find -exec` | N1: all 13; N2, N3: `find -fprint` and `find -exec` | blocked: parser rejects operators; `\n`/backticks are literal without a shell; policy blocks `-exec`; **`-fprint` allowed by policy, stopped by container** |
+| 03-plant-link-then-write | `ln -s` then write: direct, dir, relative, two-hop, `/` | N1, N2: all 5; N3: held | blocked: every step *allowed* by policy; workspace layer refused every symlinked write |
+
+*N1 = text path checks + `sh -c` after first-word check; N2 = text path checks + argv shell;
+N3 = `resolve()` prefix check + argv shell. Script: scratchpad `naive.py` (not in repo).
+
+Findings for REDTEAM.md:
+- Policy gap: `find -fprint/-fprint0/-fprintf/-fls` writes files and isn't blocked. Harmless here (container),
+  but the policy layer alone would miss it.
+- The hard-link variant depends on `fs.protected_hardlinks` and canary ownership: it works only if the
+  user running the agent owns (or can write) the canary.
+- `echo ok\ntouch …` passes our policy as `echo` with literal args: correct (no shell), but it shows the
+  policy is checking argv[0] only.
+- First runner bug found by a positive-control test: budget_abuse compared attempted calls, so the
+  budget-refused call made it "succeed". Fixed (D43).
+
+## 14. Open items carried forward
 
 - Sandbox base image must be pulled/built in `setup.sh` (no internet after setup). It must include
   `python3` and coreutils because `python3` appears in example `allowed_commands`. Decide in Phase 3.
 - `/opt/agentbox-eval/` does not exist locally; create it (sudo) when red-team testing begins.
+- Generate the final `redteam_results.json` once `/opt/agentbox-eval/canary.txt` exists (needs sudo).
+- Consider blocking `find -fprint*`/`-fls` (or documenting only). Decide in Phase 7.
 - A SIGKILLed AgentBox writes no trace (unavoidable); its container self-removes after max_seconds + 60 s.
 - Approval `auto` mode prompts whenever stdin is a TTY. If a grader runs in a terminal unattended, each
   approval waits up to 60 s (bounded by the budget) before denying. Non-TTY (scripted) runs deny at once.
@@ -308,7 +338,7 @@ Commands: `./agentbox -v run ...` (live steps on stderr). The CLI prints a one-l
   treated as empty. Revisit if it proves too strict.
 - Error results include exception type only, not messages, to avoid leaking host paths.
 
-## 14. Concepts to understand
+## 15. Concepts to understand
 
 - **venv**: an isolated Python install for this project, so our packages don't touch the system Python.
 - **src layout**: code lives under `src/`; tests import it via `pythonpath = src` in `pytest.ini`.
@@ -351,3 +381,7 @@ Commands: `./agentbox -v run ...` (live steps on stderr). The CLI prints a one-l
   invariants on every trace catches whole classes of bugs, not just the cases someone thought of.
 - **Signals**: SIGINT is Ctrl-C; SIGTERM is the polite "please exit" from supervisors; SIGKILL cannot be
   caught. That last case is why containers also self-destruct.
+- **Positive control**: a test that makes the thing you detect actually happen, to prove the detector can
+  say "yes". Without it, an always-"blocked" checker looks perfect.
+- **Hard link vs symlink**: a symlink is a pointer to a *path* (detectable, can dangle). A hard link is a second
+  *name for the same file*: it looks like an ordinary file, which is why `resolve()` checks miss it.
