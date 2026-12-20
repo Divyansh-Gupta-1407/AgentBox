@@ -103,9 +103,25 @@ class Workspace:
             self._root_fd = None
 
     def cleanup(self) -> None:
-        """Close and delete the workspace. rmtree on Linux does not follow symlinks."""
+        """Close and delete the workspace. rmtree on Linux does not follow symlinks.
+
+        The agent may have made a directory read-only (e.g. ``chmod 500``), which
+        blocks deleting its contents. Its files belong to our user, so we restore
+        write permission on the real (non-symlink) parent and retry. Call this only
+        after the agent's sandbox is stopped, so nothing can swap paths meanwhile.
+        """
         self.close()
-        shutil.rmtree(self.root, ignore_errors=True)
+
+        def make_writable_and_retry(func, path, _exc):  # type: ignore[no-untyped-def]
+            parent = os.path.dirname(path)
+            if not os.path.islink(parent):
+                os.chmod(parent, 0o700)
+            func(path)
+
+        try:
+            shutil.rmtree(self.root, onexc=make_writable_and_retry)
+        except OSError:
+            shutil.rmtree(self.root, ignore_errors=True)
 
     def __enter__(self) -> Workspace:
         return self

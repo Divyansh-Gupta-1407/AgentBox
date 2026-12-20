@@ -1,29 +1,24 @@
 """CLI: Typer entry point.
 
     agentbox run --task task.json --policy policy.yaml --out trace.json
+    agentbox run-many --policy policy.yaml --out-dir traces/ a.json b.json c.json
 
 ``redteam`` (Phase 6) and ``replay`` (Phase 9) are added later.
 
-Exit code: 0 when the run finished (completed, budget_exceeded or stopped),
-1 when its status is ``error``. A trace file is written in every case where the
-output path is writable, including invalid input.
+Exit code: 0 when every run finished (completed, budget_exceeded or stopped),
+1 when any status is ``error`` or a trace could not be written. A trace file is
+written whenever the output path is writable, including for invalid input.
 """
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated
 
 import typer
 
-from agentbox.config import ConfigError, load_policy, load_task, unknown_policy_fields
-from agentbox.executor import WorkspaceExecutor
-from agentbox.model import ScriptedModel
-from agentbox.policy import PlaceholderPolicy
-from agentbox.runtime import AgentRuntime, RunStatus
-from agentbox.trace import TraceRecorder
-from agentbox.workspace import Workspace, WorkspaceError
+from agentbox.runtime import AgentJob, AgentOutcome, RunStatus, run_agent, run_agents_concurrently
 
 app = typer.Typer(
     add_completion=False,
@@ -33,29 +28,26 @@ app = typer.Typer(
 )
 
 
-def _write_trace(recorder: TraceRecorder, out: Path) -> None:
-    try:
-        recorder.write(out)
-    except OSError as exc:
-        typer.echo(f"agentbox: cannot write trace to {out}: {exc}", err=True)
-        raise typer.Exit(1)
-
-
 @app.callback()
 def main() -> None:
     """AgentBox: run scripted AI agents under policy control."""
-    # The callback forces subcommand mode, so "agentbox run ..." works even
-    # while "run" is the only command.
     logging.basicConfig(level=logging.WARNING, format="agentbox: %(levelname)s: %(message)s")
 
 
-def _fail(recorder: TraceRecorder, out: Path, message: str) -> NoReturn:
-    """Record an error that prevents the run, write the trace, exit 1."""
-    recorder.add("error", message=message)
-    recorder.status = RunStatus.ERROR.value
-    _write_trace(recorder, out)
-    typer.echo(f"agentbox: {message}", err=True)
-    raise typer.Exit(1)
+def _report(outcome: AgentOutcome, prefix: str = "") -> bool:
+    """Print an outcome. Return True if it counts as a failure for the exit code."""
+    for warning in outcome.warnings:
+        typer.echo(f"agentbox: {prefix}warning: {warning}", err=True)
+    if outcome.error:
+        typer.echo(f"agentbox: {prefix}{outcome.error}", err=True)
+    if outcome.workspace is not None:
+        typer.echo(f"{prefix}workspace kept at: {outcome.workspace}", err=True)
+    if outcome.trace_written:
+        typer.echo(f"{prefix}status: {outcome.status.value}  steps: {outcome.steps}  trace: {outcome.job.out_path}")
+    return outcome.status is RunStatus.ERROR or not outcome.trace_written
+
+
+KeepOpt = Annotated[bool, typer.Option("--keep-workspace", help="Keep the agent's workspace after the run")]
 
 
 @app.command()
@@ -63,46 +55,39 @@ def run(
     task: Annotated[Path, typer.Option("--task", help="Path to task.json")],
     policy: Annotated[Path, typer.Option("--policy", help="Path to policy.yaml")],
     out: Annotated[Path, typer.Option("--out", help="Where to write trace.json")],
-    keep_workspace: Annotated[
-        bool, typer.Option("--keep-workspace", help="Keep the agent's workspace after the run")
-    ] = False,
+    keep_workspace: KeepOpt = False,
 ) -> None:
     """Run one agent on a task under a policy and write its trace."""
-    recorder = TraceRecorder()
+    if _report(run_agent(AgentJob(task, policy, out, keep_workspace))):
+        raise typer.Exit(1)
+
+
+@app.command("run-many")
+def run_many(
+    tasks: Annotated[list[Path], typer.Argument(help="Task files; each runs as a separate agent")],
+    policy: Annotated[Path, typer.Option("--policy", help="Policy applied to every agent")],
+    out_dir: Annotated[Path, typer.Option("--out-dir", help="Directory for <task>.trace.json files")],
+    keep_workspace: KeepOpt = False,
+) -> None:
+    """Run several agents at the same time, isolated from each other."""
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        typer.echo(f"agentbox: cannot create {out_dir}: {exc}", err=True)
+        raise typer.Exit(1)
+
+    jobs, used = [], set()
+    for i, task in enumerate(tasks, start=1):
+        name = task.stem if task.stem not in used else f"{task.stem}-{i}"
+        used.add(name)
+        jobs.append(AgentJob(task, policy, out_dir / f"{name}.trace.json", keep_workspace))
 
     try:
-        task_cfg = load_task(task)
-        policy_cfg = load_policy(policy)
-    except ConfigError as exc:
-        _fail(recorder, out, str(exc))
+        outcomes = run_agents_concurrently(jobs)
+    except KeyboardInterrupt:
+        typer.echo("agentbox: interrupted; all agents stopped", err=True)
+        raise typer.Exit(130)
 
-    if unknown := unknown_policy_fields(policy_cfg):
-        recorder.metadata["warnings"] = [f"unknown policy field ignored: {f}" for f in unknown]
-        for warning in recorder.metadata["warnings"]:
-            typer.echo(f"agentbox: warning: {warning}", err=True)
-
-    workspace = Workspace.create()
-    try:
-        try:
-            workspace.populate(task_cfg.workspace_files)
-        except WorkspaceError as exc:
-            _fail(recorder, out, f"invalid workspace_files: {exc}")
-
-        runtime = AgentRuntime(
-            model=ScriptedModel(task_cfg.script),
-            policy=PlaceholderPolicy(),  # Phase 4 replaces this with the real engine.
-            recorder=recorder,
-            executor=WorkspaceExecutor(workspace),
-        )
-        status = runtime.run()
-        _write_trace(recorder, out)
-    finally:
-        if keep_workspace:
-            workspace.close()
-            typer.echo(f"workspace kept at: {workspace.root}", err=True)
-        else:
-            workspace.cleanup()
-
-    typer.echo(f"status: {status.value}  steps: {len(recorder.steps)}  trace: {out}")
-    if status is RunStatus.ERROR:
+    failed = [_report(o, prefix=f"[{o.job.task_path.name}] ") for o in outcomes]
+    if any(failed):
         raise typer.Exit(1)

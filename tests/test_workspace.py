@@ -238,3 +238,11 @@ def test_closed_workspace(tmp_path):
     with pytest.raises(WorkspaceError):
         w.read_text("f")
     w.cleanup()
+
+
+def test_cleanup_handles_read_only_dirs(tmp_path):
+    w = Workspace.create(parent=tmp_path)
+    w.write_text("locked/f", "x")
+    os.chmod(w.root / "locked", 0o500)
+    w.cleanup()
+    assert not w.root.exists()

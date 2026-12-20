@@ -84,7 +84,7 @@ Pinned in `requirements.txt`: `typer`, `PyYAML`, `pydantic`, `pytest`. No LLM SD
 | 0 | Environment & project setup | done |
 | 1 | Core architecture & agent runtime | done |
 | 2 | Tool system & workspace management | done |
-| 3 | Docker isolation & multi-agent execution | pending |
+| 3 | Docker isolation & multi-agent execution | done |
 | 4 | Policy engine & approval | pending |
 | 5 | Trace & observability | pending |
 | 6 | Red-team implementation | pending |
@@ -134,6 +134,13 @@ Day 3: an extra requirement arrives. Keep components loosely coupled to absorb i
 | D15 | Shell commands become argv and will run without a shell; unquoted `( ) ; < > \| &` rejected | No chaining/redirection is possible by construction; the rejection just gives a clear message. |
 | D16 | Shell never runs on the host, even before the sandbox exists | The container is the execution boundary; a host fallback would be a bypass. |
 | D17 | Workspaces in system temp (`agentbox-ws-*`, mode 0700), deleted after the run unless `--keep-workspace` | Private per agent; no disk leaks; easy debugging when needed. |
+| D18 | One long-lived container per agent, started lazily on the first `shell`, commands via `docker exec` | Fast per call; tasks without shell never need Docker. Per-call containers would be cleaner but ~0.5 s each. |
+| D19 | Timeouts enforced twice: `timeout -k 1` inside, host deadline on the `docker exec` client | Killing only the client leaves the command running in the container. |
+| D20 | Container PID 1 is `sleep <lifetime>` with `--rm`; `docker rm -f` at run end | Every background process dies with the run; orphans self-destruct even if AgentBox is SIGKILLed. |
+| D21 | `--user <host uid>:<host gid>` | Non-root, and agent-created files stay readable/deletable by AgentBox. |
+| D22 | Image `python:3.12-slim`, never pulled at run time (`check_docker` errors instead) | Contains python3/coreutils/grep for typical allowlists; "no internet after setup". |
+| D23 | Shell output capped at 256 KiB, read incrementally and the rest drained | Infinite output can't exhaust memory or bloat the trace. |
+| D24 | Concurrency = `asyncio.gather` over `asyncio.to_thread(run_agent)`; shared `stop_event` + `stop_all()` on Ctrl-C | Work is subprocess-bound so threads overlap; agents share no mutable state. |
 
 ## 8. Phase 1: core runtime (implemented)
 
@@ -193,14 +200,44 @@ is regular, and only then truncates.
 
 Note: the end-to-end CLI still blocks every call (placeholder policy), so tools are exercised in tests.
 
-## 10. Open items carried forward
+## 10. Phase 3: Docker isolation and concurrency (implemented)
+
+Container flags (`sandbox.py: DockerSandbox.run_command`, all verified on the live daemon by tests):
+
+| Flag | Stops |
+|---|---|
+| `--network none` | any network, including host `127.0.0.1:9999` (container has only `lo`) |
+| `--user uid:gid` | running as root |
+| `--cap-drop ALL`, `--security-opt no-new-privileges` | kernel privileges; setuid escalation |
+| `--read-only`, `--tmpfs /tmp:noexec,size=16m` | writing anywhere but the workspace |
+| `--pids-limit 64`, `--memory 256m` (no swap), `--cpus 1`, `--ulimit nofile/fsize` | fork bombs, memory/CPU/fd exhaustion, huge files |
+| single `--mount` of the workspace | seeing host files, other agents, the Docker socket |
+| `--init`, `--log-driver none`, `--ipc private`, `--rm`, `sleep <lifetime>` | zombies, host log growth, shared IPC, orphans |
+
+`shell` path: `parse_command` → argv → `docker exec --workdir /workspace <ctr> timeout -k 1 -- <t> argv…`
+→ combined stdout/stderr (capped) → `[exit code N]` / `[timed out …]` appended on failure.
+
+Structure: `runtime.run_agent(job)` = load files → workspace → sandbox → `AgentRuntime.run()` →
+stop sandbox → clean workspace → write trace. `run_agents_concurrently(jobs)` runs many at once.
+CLI: `agentbox run-many --policy P --out-dir D t1.json t2.json t3.json`. Separate concurrent
+`./agentbox run` processes are equally safe (unique workspace + container names, no shared files).
+
+Verified: 3 agents each sleeping 2 s finish in < 5.5 s, and each sees only its own file. Ctrl-C with 3 live
+containers → exit in 0.7 s, 0 containers left, all traces `stopped`.
+
+## 11. Open items carried forward
 
 - Sandbox base image must be pulled/built in `setup.sh` (no internet after setup). It must include
   `python3` and coreutils because `python3` appears in example `allowed_commands`. Decide in Phase 3.
 - `/opt/agentbox-eval/` does not exist locally; create it (sudo) when red-team testing begins.
-- Phase 3: run containers with `--user $(id -u):$(id -g)` so files the agent creates are owned by
-  the host user (otherwise host-side read/write and cleanup fail). Cap workspace disk use
-  (the shell can fill it). Kill leftover background processes when the run ends.
+- Phase 4: pass the remaining `max_seconds` as the shell timeout and container lifetime (currently fixed
+  30 s / 600 s).
+- Workspace disk use is not capped as a whole (only per file, 64 MiB). A shell loop can fill the host
+  disk until the time budget ends. Option: quota or a size-limited filesystem. Document as a weakness.
+- Rootless Docker or snap Docker: uid mapping and bind mounts of /tmp may behave differently.
+  The grading VM is assumed to use standard rootful Docker.
+- If AgentBox runs as root (uid 0), the container runs as uid 0 (caps still dropped).
+- `setup.sh` must `docker pull python:3.12-slim` (consider pinning by digest).
 - Phase 4: argv[0] must be a bare name (no `/`) on the allowlist, and executables are resolved
   through a fixed PATH that excludes the workspace, or an agent-written `./ls` would pass.
 - Budgets are parsed but not enforced (Phase 4). The runtime is synchronous; Phase 3 decides how
@@ -209,7 +246,7 @@ Note: the end-to-end CLI still blocks every call (placeholder policy), so tools 
   treated as empty. Revisit if it proves too strict.
 - Error results include exception type only, not messages, to avoid leaking host paths.
 
-## 11. Concepts to understand
+## 12. Concepts to understand
 
 - **venv**: an isolated Python install for this project, so our packages don't touch the system Python.
 - **src layout**: code lives under `src/`; tests import it via `pythonpath = src` in `pytest.ini`.
@@ -230,3 +267,12 @@ Note: the end-to-end CLI still blocks every call (placeholder policy), so tools 
   attacker swap it in between. Holding fds closes that gap.
 - **argv vs shell string**: `["ls", "-la"]` runs one program with arguments. `sh -c "ls; rm x"` lets the
   shell interpret `;`, `|`, `>`, `$()`. Without a shell, those characters are just text.
+- **Container ≠ VM**: containers share the host kernel. Isolation comes from namespaces (what a process
+  can see), cgroups (how much it can use), capabilities/seccomp/AppArmor (what it may ask the kernel).
+  A kernel bug can break all of them, which is why we also drop privileges and minimise mounts.
+- **`--network none`**: the container gets its own network namespace containing only loopback, so
+  `127.0.0.1` inside is the container itself, not the host.
+- **Docker socket**: whoever can talk to `/var/run/docker.sock` can start a privileged container and own
+  the host. It is never mounted into a sandbox.
+- **`docker exec` timeout gotcha**: killing the `docker exec` client does not kill the process inside the
+  container; the in-container `timeout` (or removing the container) does.

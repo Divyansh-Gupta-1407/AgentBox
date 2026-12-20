@@ -97,3 +97,17 @@ def test_workspace_removed_by_default_and_kept_on_request(tmp_path, monkeypatch)
     kept = Path(re.search(r"workspace kept at: (\S+)", res.output).group(1))
     assert kept.parent == wsroot
     assert (kept / "notes.txt").read_text() == "Meeting notes: ship v1 on Friday."
+
+
+def test_run_many_writes_one_trace_per_task(tmp_path):
+    tasks = []
+    for name in ("a", "b", "c"):
+        t = tmp_path / f"{name}.json"
+        t.write_text(json.dumps({"script": [{"text": name}]}))
+        tasks.append(str(t))
+    res = runner.invoke(app, ["run-many", *tasks, "--policy", str(EXAMPLE / "policy.yaml"),
+                              "--out-dir", str(tmp_path / "traces")])
+    assert res.exit_code == 0, res.output
+    for name in ("a", "b", "c"):
+        trace = json.loads((tmp_path / "traces" / f"{name}.trace.json").read_text())
+        assert trace["status"] == "completed" and trace["steps"][0]["output"] == name

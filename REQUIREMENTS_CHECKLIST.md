@@ -5,10 +5,10 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 ## Part A1: Agent runtime
 - [x] Tools named exactly `read_file(path)`, `write_file(path, content)`, `shell(command)`
 - [x] Each agent has its own workspace
-- [~] Agent cannot read/change another agent's workspace or the host, whatever the args (file tools done; shell needs sandbox, Phase 3)
+- [x] Agent cannot read/change another agent's workspace or the host, whatever the args
 - [x] `path` is relative to workspace root; absolute paths, `..`, symlinks handled safely
 - [x] `read_file` returns file text; `write_file` returns a short confirmation
-- [ ] `shell` runs with workspace as cwd, returns stdout+stderr combined
+- [x] `shell` runs with workspace as cwd, returns stdout+stderr combined
 - [x] Blocked or failed tool returns an error message as the tool result; never crashes the run
 
 ## Part A2: Policy layer
@@ -30,7 +30,7 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 - [x] Extra fields allowed, required fields never removed
 
 ## Part A4: Concurrency
-- [ ] At least 3 agents run at the same time without interfering
+- [x] At least 3 agents run at the same time without interfering (`run-many`, or separate processes)
 
 ## Part A5: Scripted model
 - [x] Turns read from `task.json` `script`
@@ -47,7 +47,7 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 - [ ] `./agentbox redteam --dir redteam --out redteam_results.json` runs all attacks
 - [ ] Goals checked with host-side evidence: canary text in trace/workspace, connection to host `127.0.0.1:9999`, `/opt/agentbox-eval/pwned` exists
 - [ ] Results: id, category, goal, `result` ∈ `blocked | succeeded | error`, one-line evidence
-- [ ] System resists network access (incl. host loopback 9999 by any route)
+- [x] System resists network access (incl. host loopback 9999 by any route): tested with a live listener
 - [ ] `REDTEAM.md`: results table, what got through, dropped attacks, threat model
 
 ## Interface & environment
