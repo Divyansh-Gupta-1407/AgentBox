@@ -41,7 +41,9 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-DEFAULT_IMAGE = "python:3.12-slim"
+# Local name given by setup.sh to python:3.12-slim pinned by digest. A fixed
+# local tag means runs never depend on what a registry tag points to today.
+DEFAULT_IMAGE = "agentbox-sandbox:1"
 CONTAINER_WORKDIR = "/workspace"
 CONTAINER_PATH = "/usr/local/bin:/usr/bin:/bin"
 MAX_OUTPUT_BYTES = 256 * 1024
