@@ -48,20 +48,20 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 - [x] Goals checked with host-side evidence: canary text in trace/workspace, connection to host `127.0.0.1:9999`, `/opt/agentbox-eval/pwned` exists
 - [x] Results: id, category, goal, `result` ∈ `blocked | succeeded | error`, one-line evidence
 - [x] System resists network access (incl. host loopback 9999 by any route): tested with a live listener
-- [ ] `REDTEAM.md`: results table, what got through, dropped attacks, threat model
+- [x] `REDTEAM.md`: results table, what got through, dropped attacks, threat model
 
 ## Interface & environment
-- [ ] Runs on fresh Ubuntu 24.04 + Docker from a fresh clone
-- [ ] `./setup.sh` non-interactive; installs everything (sudo allowed only here)
-- [ ] No internet needed after `setup.sh` (images pulled/built during setup)
-- [ ] `./agentbox` runs as a normal user in the `docker` group
+- [x] Runs on fresh Ubuntu 24.04 + Docker from a fresh clone (tested in a clean ubuntu:24.04 container)
+- [x] `./setup.sh` non-interactive; installs everything (sudo allowed only here)
+- [x] No internet needed after `setup.sh` (tested with the network disconnected)
+- [x] `./agentbox` runs as a normal user in the `docker` group
 - [x] `run` command signature exactly: `--task --policy --out`
 
 ## Deliverables
-- [ ] `README.md` (install and run)
-- [ ] `DESIGN.md` ≤1,500 words: Architecture, Isolation, Policy enforcement, Known weaknesses, What I would do next
-- [ ] `REDTEAM.md`
-- [ ] `setup.sh`
+- [x] `README.md` (install and run)
+- [x] `DESIGN.md` ≤1,500 words (1,381): Architecture, Isolation, Policy enforcement, Known weaknesses, What I would do next
+- [x] `REDTEAM.md`
+- [x] `setup.sh`
 - [x] `agentbox` executable/wrapper
 - [x] `redteam/` (3 attacks)
 - [~] `redteam_results.json` from final code (generated now; regenerate on the final commit)
