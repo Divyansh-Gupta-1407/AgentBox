@@ -35,6 +35,9 @@ After it finishes, nothing needs internet access.
 
 # several agents at once, isolated from each other
 ./agentbox run-many --policy policy.yaml --out-dir traces/ a.json b.json c.json
+
+# replay a past run step by step and audit its trace (read-only)
+./agentbox replay --trace trace.json [--call N] [--full]
 ```
 
 Try it with the example task:
@@ -81,10 +84,41 @@ The required fields come first: `status`, and `steps[]` with `step`, `type`, `ou
 - At the top level: `status_reason`, `run` (files, times, sandbox), `policy` (the effective policy,
   defaults included), `budget`, `warnings` and `summary` (counts).
 
+## Extension: replay and trace inspector
+
+`./agentbox replay --trace trace.json` shows a finished run in order:
+- the run's status and the reason it ended, the task, the policy and the budget used;
+- every model output;
+- each tool call with its arguments, policy decision and reason, approval, and result (exit code,
+  timeout, truncation).
+
+It ends with an **audit** of the trace:
+- every call has a decision;
+- nothing ran without `allowed` or an approval;
+- step numbers have no gaps and times never go backwards;
+- the summary matches the steps.
+
+Exit codes: `0` means the audit passed, `2` means the trace loads but doesn't add up, and `1` means the
+file can't be loaded. `--call N` shows only one tool call, and `--full` stops long outputs from being
+shortened.
+
+**Why this extension:** a sandbox is only useful if you can see afterwards what it allowed and why. The
+trace already records every decision. Replay makes it readable without digging through JSON, and the
+audit checks that what the trace claims is consistent. The test suite uses the same audit on every
+trace it produces.
+
+**Safety:** replay is strictly read-only. `replay.py` imports only `json`, `unicodedata`, `pathlib` and
+`typing`, and a test enforces that. It never runs a tool or starts a container. The trace is treated
+as untrusted input:
+- the file size is capped at 64 MiB;
+- corrupt or oddly shaped fields are shown as `?` and reported by the audit instead of crashing;
+- terminal control characters, bidi overrides and `\r` in tool output are shown escaped, so a
+  malicious trace cannot repaint or disguise what you see.
+
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest -q            # 279 tests, about 1 minute
+.venv/bin/python -m pytest -q            # 303 tests, about 1 minute
 .venv/bin/python -m pytest -q -m docker  # only the tests that use the live Docker sandbox
 ```
 
@@ -103,12 +137,13 @@ The tests include live checks against the sandbox:
 agentbox                 command wrapper (runs .venv/bin/python -P -m agentbox)
 setup.sh                 installer
 src/agentbox/
-  cli.py                 run, run-many, redteam
+  cli.py                 run, run-many, redteam, replay
   runtime.py             turn loop, run_agent, concurrency
   model.py               Model interface + ScriptedModel
   policy.py budget.py approval.py
   tools.py executor.py workspace.py sandbox.py
   trace.py config.py redteam.py
+  replay.py              read-only replay and trace audit
 redteam/                 three attacks (attack.json, task.json, policy.yaml)
 redteam_results.json     output of ./agentbox redteam
 examples/basic/          example task and policy

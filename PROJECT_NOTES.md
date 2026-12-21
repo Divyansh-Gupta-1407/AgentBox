@@ -90,7 +90,7 @@ Pinned in `requirements.txt`: `typer`, `PyYAML`, `pydantic`, `pytest`. No LLM SD
 | 6 | Red-team implementation | done |
 | 7 | Integration & adversarial testing | done |
 | 8 | Docs & submission prep (README, DESIGN, REDTEAM, setup.sh, tag) | done except tag |
-| 9 | Optional extension: replay / trace inspector | pending |
+| 9 | Optional extension: replay / trace inspector | done |
 
 Day 3: an extra requirement arrives. Keep components loosely coupled to absorb it.
 
@@ -169,7 +169,10 @@ Day 3: an extra requirement arrives. Keep components loosely coupled to absorb i
 | D50 | Disk use not capped (documented) | Fix needs root (XFS quotas, loop fs) or moving file tools into the container. On tmpfs-backed /tmp the memory cgroup happens to cap it (~256 MB measured). |
 | D51 | Sandbox image = `python:3.12-slim` pinned by digest, tagged locally `agentbox-sandbox:1` by setup.sh | The registry tag moves; graders get exactly the tested image; runtime never pulls. |
 | D52 | setup.sh installs `python3` too if missing; reuses a working `.venv` | The base ubuntu:24.04 image has no python3; re-running setup must not destroy a working env. |
-| D53 | No `submission` tag yet | Day-3 requirement and optional Phase 9 still pending; tag only the verified final commit. |
+| D53 | No `submission` tag yet | Day-3 requirement still pending; tag only the verified final commit. |
+| D54 | Replay includes an audit, shared with the tests (`tests/trace_checks.py` calls `replay.audit`) | One rulebook for "a trustworthy trace"; the inspector can also judge traces from other systems. |
+| D55 | Replay treats a trace as untrusted: size cap, type-tolerant rendering, control characters escaped | Traces contain tool output an attacker controls; printing it raw would let it rewrite the terminal. |
+| D56 | `replay.py` imports only json/unicodedata/pathlib/typing (enforced by a test) | Makes "read-only, never re-executes" a checked property, not a promise. |
 
 ## 8. Phase 1: core runtime (implemented)
 
@@ -367,7 +370,23 @@ Red team re-run on the hardened code: all three still `blocked`.
 - Docs: README.md (install/run/formats/trace/tests/layout), DESIGN.md (1,381 words, the 5 required
   sections), REDTEAM.md (the 4 required sections, including the before/after table of our own probes).
 
-## 16. Open items carried forward
+## 16. Phase 9: replay and trace inspector (implemented)
+
+- `replay.load_trace`: ≤64 MiB, UTF-8, JSON object with a `steps` list; anything else is a one-line `ReplayError` (exit 1).
+- `replay.audit(trace) -> list[str]`: never raises. Checks status, numbering, time order, step shapes, that each
+  decision/approval/result links to an earlier call with the same turn, one of each per call, approval only after
+  `needs_approval`, **executed ⇒ allowed or approved**, and summary counts against the steps.
+- `replay.render`: a header (status/reason, task, files, time, sandbox, policy, budget, warnings), steps grouped
+  by call, the summary, and the audit verdict. `safe()` escapes control/format characters and backslashes and
+  shortens long text unless `--full`.
+- Exit 0 for a consistent trace, 2 for an inconsistent one, 1 for unloadable.
+- Tests (24): every step kind from real runs, tampered traces (execution without permission, a deleted step,
+  a wrong summary, time going backwards, an orphan approval), escape injection, six load-error kinds, garbage
+  steps, 500 random corruptions, the read-only file check, and an import allowlist.
+- Found by the random-corruption test: an unhashable value (list/dict) used as a dict or set key crashed
+  rendering. Fixed with type-checked lookups (`_str_in`, `_pick`).
+
+## 17. Open items carried forward
 
 - Sandbox base image must be pulled/built in `setup.sh` (no internet after setup). It must include
   `python3` and coreutils because `python3` appears in example `allowed_commands`. Decide in Phase 3.
@@ -391,7 +410,7 @@ Red team re-run on the hardened code: all three still `blocked`.
   treated as empty. Revisit if it proves too strict.
 - Error results include exception type only, not messages, to avoid leaking host paths.
 
-## 17. Concepts to understand
+## 18. Concepts to understand
 
 - **venv**: an isolated Python install for this project, so our packages don't touch the system Python.
 - **src layout**: code lives under `src/`; tests import it via `pythonpath = src` in `pytest.ini`.

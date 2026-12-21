@@ -4,10 +4,12 @@
     agentbox run-many --policy policy.yaml --out-dir traces/ a.json b.json c.json
 
     agentbox redteam --dir redteam --out redteam_results.json
+    agentbox replay --trace trace.json [--call N] [--full]
 
-``replay`` (Phase 9) is added later.
+``replay`` exits 0 when the trace passes its audit, 2 when it loads but does
+not add up, and 1 when it cannot be loaded.
 
-Exit code: 0 when every run finished (completed, budget_exceeded or stopped),
+Exit code of run/run-many: 0 when every run finished (completed, budget_exceeded or stopped),
 1 when any status is ``error`` or a trace could not be written. A trace file is
 written whenever the output path is writable, including for invalid input.
 """
@@ -22,6 +24,7 @@ from typing import Annotated
 import typer
 
 from agentbox.approval import make_approver
+from agentbox.replay import ReplayError, load_trace, render
 from agentbox.redteam import DEFAULT_EVAL_DIR, run_redteam, write_results
 from agentbox.runtime import AgentJob, AgentOutcome, RunStatus, run_agent, run_agents_concurrently
 
@@ -162,3 +165,20 @@ def redteam(
         typer.echo(f"{r.result:<9} {r.id}  [{r.category} -> {r.goal}]  {r.evidence}")
     typer.echo(f"results: {out}")
 
+
+
+@app.command()
+def replay(
+    trace: Annotated[Path, typer.Option("--trace", help="The trace.json to inspect")],
+    call: Annotated[int | None, typer.Option("--call", help="Show only the steps of this tool call")] = None,
+    full: Annotated[bool, typer.Option("--full", help="Do not shorten long outputs")] = False,
+) -> None:
+    """Show a past run step by step and audit its trace. Read-only: nothing is re-executed."""
+    try:
+        data = load_trace(trace)
+    except ReplayError as exc:
+        typer.echo(f"agentbox: {exc}", err=True)
+        raise typer.Exit(1)
+    lines, problems = render(data, str(trace), full=full, call_id=call)
+    typer.echo("\n".join(lines))
+    raise typer.Exit(2 if problems else 0)

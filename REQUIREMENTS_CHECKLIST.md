@@ -70,4 +70,6 @@ Derived from `agentbox-assignment.md`. Status: `[ ]` not done, `[~]` partly, `[x
 - [ ] Video ≤5 min (user-owned)
 
 ## Part C: Optional extension
-- [ ] `./agentbox replay --trace trace.json`: read-only, ordered steps, outputs, calls, decisions, results, status
+- [x] `./agentbox replay --trace trace.json`: read-only, ordered steps, outputs, calls, decisions, results, status
+- [x] Replay audits the trace (permission, linking, numbering, summary); hostile traces are escaped and cannot crash it
+- [x] Why this extension is explained in README.md
