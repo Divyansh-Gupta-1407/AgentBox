@@ -89,7 +89,7 @@ Pinned in `requirements.txt`: `typer`, `PyYAML`, `pydantic`, `pytest`. No LLM SD
 | 5 | Trace & observability | done |
 | 6 | Red-team implementation | done |
 | 7 | Integration & adversarial testing | done |
-| 8 | Docs & submission prep (README, DESIGN, REDTEAM, setup.sh, tag) | pending |
+| 8 | Docs & submission prep (README, DESIGN, REDTEAM, setup.sh, tag) | done except tag |
 | 9 | Optional extension: replay / trace inspector | pending |
 
 Day 3: an extra requirement arrives. Keep components loosely coupled to absorb it.
@@ -167,6 +167,9 @@ Day 3: an extra requirement arrives. Keep components loosely coupled to absorb i
 | D48 | Empty YAML/JSON value = default | Hand-written policies like `require_approval:` should not fail. |
 | D49 | `find -fprint`, `sed e`, `awk system()` and interpreters are not policed beyond argv[0] | The allowlist decides which program starts; the container bounds what it can do. Parsing every tool's mini-language is unreliable. Documented as a known weakness. |
 | D50 | Disk use not capped (documented) | Fix needs root (XFS quotas, loop fs) or moving file tools into the container. On tmpfs-backed /tmp the memory cgroup happens to cap it (~256 MB measured). |
+| D51 | Sandbox image = `python:3.12-slim` pinned by digest, tagged locally `agentbox-sandbox:1` by setup.sh | The registry tag moves; graders get exactly the tested image; runtime never pulls. |
+| D52 | setup.sh installs `python3` too if missing; reuses a working `.venv` | The base ubuntu:24.04 image has no python3; re-running setup must not destroy a working env. |
+| D53 | No `submission` tag yet | Day-3 requirement and optional Phase 9 still pending; tag only the verified final commit. |
 
 ## 8. Phase 1: core runtime (implemented)
 
@@ -352,11 +355,25 @@ Tests: `tests/test_hostile_inputs.py` (17 hostile files → always a valid trace
 `tests/test_adversarial.py` (env, abstract socket, /proc, 6-agent CLI stress), config regression tests.
 Red team re-run on the hardened code: all three still `blocked`.
 
-## 15. Open items carried forward
+## 15. Phase 8: setup and documentation (implemented)
+
+- `setup.sh`: OS/docker checks → apt `python3 python3-venv` if missing → `.venv` + pinned requirements →
+  `docker pull python:3.12-slim@sha256:d348…` → tag `agentbox-sandbox:1` → smoke test.
+- Fresh-clone test (scratchpad harness): a clean `ubuntu:24.04` container (no python3) with the host Docker CLI
+  and socket, user `ubuntu` (uid 1000) in a docker group with passwordless sudo. `./setup.sh` installed
+  Python 3.12.3 and passed its smoke test. Then the network was disconnected, and offline:
+  `./agentbox run` (file tools; shell with approval denied/allowed), `./agentbox redteam` (3× blocked)
+  and the whole suite (279 passed on the distro's Python 3.12.3).
+- Docs: README.md (install/run/formats/trace/tests/layout), DESIGN.md (1,381 words, the 5 required
+  sections), REDTEAM.md (the 4 required sections, including the before/after table of our own probes).
+
+## 16. Open items carried forward
 
 - Sandbox base image must be pulled/built in `setup.sh` (no internet after setup). It must include
   `python3` and coreutils because `python3` appears in example `allowed_commands`. Decide in Phase 3.
 - `/opt/agentbox-eval/` does not exist locally; create it (sudo) when red-team testing begins.
+- Regenerate `redteam_results.json` and re-run the test suite on the final commit, then tag `submission`.
+- Day-3 additional requirement (not yet received).
 - A SIGKILLed AgentBox writes no trace (unavoidable); its container self-removes after max_seconds + 60 s.
 - Approval `auto` mode prompts whenever stdin is a TTY. If a grader runs in a terminal unattended, each
   approval waits up to 60 s (bounded by the budget) before denying. Non-TTY (scripted) runs deny at once.
@@ -374,7 +391,7 @@ Red team re-run on the hardened code: all three still `blocked`.
   treated as empty. Revisit if it proves too strict.
 - Error results include exception type only, not messages, to avoid leaking host paths.
 
-## 16. Concepts to understand
+## 17. Concepts to understand
 
 - **venv**: an isolated Python install for this project, so our packages don't touch the system Python.
 - **src layout**: code lives under `src/`; tests import it via `pythonpath = src` in `pytest.ini`.
